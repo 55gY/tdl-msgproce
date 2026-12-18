@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net/http"
@@ -988,6 +989,7 @@ func (p *MessageProcessor) addSubscriptionToAPI(link string, isNode bool) (bool,
 // sendBotMessageWithKeyboard 发送带按钮的消息
 func (p *MessageProcessor) sendBotMessageWithKeyboard(bot *tgbotapi.BotAPI, chatID int64, text string, keyboard tgbotapi.InlineKeyboardMarkup) *tgbotapi.Message {
 	msg := tgbotapi.NewMessage(chatID, text)
+	msg.ParseMode = tgbotapi.ModeHTML
 	msg.ReplyMarkup = keyboard
 	sent, err := bot.Send(msg)
 	if err != nil {
@@ -1000,6 +1002,7 @@ func (p *MessageProcessor) sendBotMessageWithKeyboard(bot *tgbotapi.BotAPI, chat
 // updateBotMessageWithKeyboard 更新消息和按钮
 func (p *MessageProcessor) updateBotMessageWithKeyboard(bot *tgbotapi.BotAPI, chatID int64, messageID int, text string, keyboard tgbotapi.InlineKeyboardMarkup) {
 	edit := tgbotapi.NewEditMessageText(chatID, messageID, text)
+	edit.ParseMode = tgbotapi.ModeHTML
 	edit.ReplyMarkup = &keyboard
 	bot.Send(edit)
 }
@@ -1150,7 +1153,11 @@ func taskStatusLine(icon string, task *ForwardTask, statusText, displayLink stri
 	case task.Album:
 		suffix = " （集合）"
 	}
-	return fmt.Sprintf("%s  #%d%s[%s] %s\n", icon, task.ID, suffix, statusText, displayLink)
+	link := html.EscapeString(displayLink)
+	if strings.HasPrefix(displayLink, "http://") || strings.HasPrefix(displayLink, "https://") {
+		link = fmt.Sprintf(`<a href="%s">来源</a>`, html.EscapeString(displayLink))
+	}
+	return fmt.Sprintf("%s  #%d%s[%s] %s\n", icon, task.ID, suffix, html.EscapeString(statusText), link)
 }
 
 func taskRunningStatus(task *ForwardTask) string {
