@@ -22,6 +22,7 @@ import (
 	"github.com/gotd/td/tg"
 	"github.com/iyear/tdl/app/forward"
 	"github.com/iyear/tdl/core/forwarder"
+	"github.com/iyear/tdl/core/storage"
 )
 
 // forwardProgress 把 tdl forwarder 的结构化进度回调转成百分比回调。
@@ -189,12 +190,17 @@ func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, tar
 		Single:      single,
 		EditFunc:    editFunc,
 		MediaFilter: mediaFilter,
+		Continue:    true, // 有未完成 checkpoint 时自动续传，不交互询问
 	}
 	if onProgress != nil {
 		opts.Progress = &forwardProgress{onProgress: onProgress}
 	}
 
-	if err := forward.Run(ctx, p.ext.Client(), nil, opts); err != nil {
+	var kvd storage.Storage
+	if p.kv != nil {
+		kvd = p.kv
+	}
+	if err := forward.Run(ctx, p.ext.Client(), kvd, opts); err != nil {
 		return fmt.Errorf("转发失败: %w", err)
 	}
 	fmt.Printf("✅ 转发成功 (link=%s, target=%d)\n", link, targetID)

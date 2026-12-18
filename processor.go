@@ -37,6 +37,9 @@ type MessageProcessor struct {
 	// 消息集合追踪（用于 auto_reclone_forwards）
 	groupedMessages   map[int64][]int // groupedID -> []messageID
 	groupedMessagesMu sync.RWMutex
+
+	// forward 断点续传 checkpoint 的持久 kv（nil 时内存版，不续传）
+	kv *fileStorage
 }
 
 // getSelfUser 获取当前用户信息

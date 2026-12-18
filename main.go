@@ -65,6 +65,7 @@ func run(ctx context.Context, ext *extension.Extension, dispatcher tg.UpdateDisp
 		channelPts:      make(map[int64]int),    // 初始化 pts 状态
 		linkRegex:       buildLinkRegex(config), // 预编译链接提取正则
 		groupedMessages: make(map[int64][]int),  // 初始化消息集合追踪
+		kv:              newFileStorage(filepath.Join(ext.Config().DataDir, "forward-kv.json")),
 	}
 
 	// 5. 调用新方法，将所有的消息处理逻辑注册到 dispatcher 中

@@ -105,6 +105,18 @@ func loadProgress(ctx context.Context, kvd storage.Storage, key string, opts Opt
 	return finished, nil
 }
 
+// saveProgress 落盘 checkpoint（本地魔改新增，供实时保存复用）。
+func saveProgress(ctx context.Context, kvd storage.Storage, key string, finished sentMessages) error {
+	data, err := json.Marshal(finished)
+	if err != nil {
+		return errors.Wrap(err, "encode forward progress")
+	}
+	if err = kvd.Set(ctx, key, data); err != nil {
+		return errors.Wrap(err, "save forward progress")
+	}
+	return nil
+}
+
 func finishProgress(ctx context.Context, kvd storage.Storage, key string, finished sentMessages, runErr error) error {
 	if runErr == nil {
 		return clearProgress(ctx, kvd, key)

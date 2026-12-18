@@ -141,7 +141,11 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 		}
 		iterOpts.finished = finished
 		fwOpts.WasSent = finished.wasSent
-		fwOpts.OnSent = finished.record
+		// 本地魔改：每次记录后立即落盘，进程被杀/重启也能续传
+		fwOpts.OnSent = func(from peers.Peer, ids []int, complete bool) {
+			finished.record(from, ids, complete)
+			_ = saveProgress(context.WithoutCancel(ctx), kvd, checkpointKey, finished)
+		}
 		total -= finished.countCompleted(dialogs)
 
 		defer func() {

@@ -382,7 +382,6 @@ func downloadTwitterMedia(ctx context.Context, media TwitterMedia, expectedSize 
 // uploadProgress 把 tdl uploader 的结构化进度回调转成百分比回调（上传阶段映射到 15~95%）
 type uploadProgress struct {
 	onProgress func(percent int, line string)
-	index      int
 	total      int
 	mu         sync.Mutex
 	last       int
@@ -398,14 +397,14 @@ func (up *uploadProgress) report(percent int) {
 	}
 	up.last = percent
 	up.mu.Unlock()
-	up.onProgress(percent, fmt.Sprintf("上传第 %d/%d 个媒体", up.index, up.total))
+	up.onProgress(percent, fmt.Sprintf("上传 %d 个媒体", up.total))
 }
 
-func (up *uploadProgress) OnAdd(uploader.Elem) { up.report(15) }
+func (up *uploadProgress) OnAdd(uploader.Elem) { up.report(40) }
 
 func (up *uploadProgress) OnUpload(_ uploader.Elem, state uploader.ProgressState) {
 	if state.Total > 0 {
-		up.report(15 + int(state.Uploaded*80/state.Total))
+		up.report(40 + int(state.Uploaded*55/state.Total))
 	}
 }
 
@@ -437,9 +436,16 @@ func (p *MessageProcessor) processTwitterLink(ctx context.Context, link, caption
 	}
 	// caption：#标签 + 可点击的「来源」链接（与克隆转发一致，同一开关控制）
 	uploadCaption := buildUploadCaption(caption, link, p.sourceLinkEnabled())
+	// 先全部下载到临时文件，再一次合集上传（album），caption 只挂第一条
+	paths := make([]string, 0, len(media))
+	defer func() {
+		for _, path := range paths {
+			os.Remove(path)
+		}
+	}()
 	for index, item := range media {
 		if onProgress != nil {
-			onProgress(10+index*80/len(media), fmt.Sprintf("预检第 %d/%d 个媒体", index+1, len(media)))
+			onProgress(10+index*30/len(media), fmt.Sprintf("下载第 %d/%d 个媒体", index+1, len(media)))
 		}
 		size, err := probeTwitterMediaSize(ctx, item.URL)
 		if err != nil {
@@ -453,31 +459,27 @@ func (p *MessageProcessor) processTwitterLink(ctx context.Context, link, caption
 		if err != nil {
 			return err
 		}
+		paths = append(paths, path)
 		fmt.Printf("✅ Twitter 媒体下载完成 (index=%d/%d)\n", index+1, len(media))
-		func() {
-			defer os.Remove(path)
-			if onProgress != nil {
-				onProgress(15, fmt.Sprintf("上传第 %d/%d 个媒体", index+1, len(media)))
-			}
-			photo := item.Type == "photo"
-			uploadCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
-			defer cancel()
-			fmt.Printf("📤 Twitter tdl 上传开始 (index=%d/%d, target=%d)\n", index+1, len(media), p.config.Bot.ForwardTarget)
-			err = runTwitterUpload(uploadCtx, p.client, up.Options{
-				To:          fmt.Sprintf("%d", p.config.Bot.ForwardTarget),
-				Paths:       []string{path},
-				CaptionHTML: uploadCaption,
-				Photo:       photo,
-				Progress:    &uploadProgress{onProgress: onProgress, index: index + 1, total: len(media)},
-			})
-			if err == nil {
-				fmt.Printf("✅ Twitter tdl 上传完成 (index=%d/%d)\n", index+1, len(media))
-			}
-		}()
-		if err != nil {
-			return fmt.Errorf("第 %d 个媒体上传失败: %w", index+1, err)
-		}
 	}
+	if onProgress != nil {
+		onProgress(40, fmt.Sprintf("上传 %d 个媒体", len(media)))
+	}
+	uploadCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	fmt.Printf("📤 Twitter tdl 上传开始 (count=%d, group=%v, target=%d)\n", len(media), len(media) > 1, p.config.Bot.ForwardTarget)
+	// Photo=true 时仅图片按 photo 上传，视频仍按 mime 识别，混合合集安全
+	if err := runTwitterUpload(uploadCtx, p.client, up.Options{
+		To:          fmt.Sprintf("%d", p.config.Bot.ForwardTarget),
+		Paths:       paths,
+		CaptionHTML: uploadCaption,
+		Photo:       true,
+		Group:       len(media) > 1,
+		Progress:    &uploadProgress{onProgress: onProgress, total: len(media)},
+	}); err != nil {
+		return fmt.Errorf("媒体上传失败: %w", err)
+	}
+	fmt.Printf("✅ Twitter tdl 上传完成 (count=%d)\n", len(media))
 	if onProgress != nil {
 		onProgress(100, "上传完成")
 	}

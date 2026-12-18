@@ -117,6 +117,8 @@ chmod +x install.sh
 - ✅ clone 模式下 Bot 转发 t.me 链接时文本仅保留 #标签并附带可点击的「来源」链接（`auto_reclone_source_link`，默认开启；关闭时保留完整原文）
 - ✅ Bot 转发 t.me 链接默认单条；链接后加 `-a` 整组 album 合集转发，加 `-v` 仅转发合集中的视频；同行 `#标签` 为自定义标签（追加到 caption）。标记逐条生效、互不影响，如 `https://t.me/channel/123 -v #精选`
 - ✅ 合集 caption 挂在任意成员都能正确提取标签：`-a`/`-v`/不带标记单转合集成员均按 caption 载体处理，标签不丢、原文不泄漏
+- ✅ X 多媒体合集上传：一条帖子的多个媒体发成一个 album，caption 只挂第一条
+- ✅ 转发断点续传：checkpoint 落盘（数据目录 `forward-kv.json`），任务中断后重发同一链接自动续传不重复
 - ✅ Bot 批量任务有限并发执行（`bot.task_concurrency`，默认 3），进度为结构化回调实时上报
 - ✅ 内置魔改版 tdl（`third_party/`，基于上游 master `1ed97ab`，AGPL-3.0）：进度回调、媒体过滤、EditFunc、显式参数；宿主 tdl 只负责 session 与启动扩展，install.sh 固定 v0.20.4
 - ✅ copy 模式：简单复制
