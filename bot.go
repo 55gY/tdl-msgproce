@@ -1153,11 +1153,14 @@ func taskStatusLine(icon string, task *ForwardTask, statusText, displayLink stri
 	case task.Album:
 		suffix = " （集合）"
 	}
-	link := html.EscapeString(displayLink)
+	// URL 前台隐藏：#序号 本身可点击跳转来源
+	id := fmt.Sprintf("#%d", task.ID)
 	if strings.HasPrefix(displayLink, "http://") || strings.HasPrefix(displayLink, "https://") {
-		link = fmt.Sprintf(`<a href="%s">来源</a>`, html.EscapeString(displayLink))
+		id = fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(displayLink), id)
+	} else if displayLink != "" {
+		id += " " + html.EscapeString(displayLink)
 	}
-	return fmt.Sprintf("%s  #%d%s[%s] %s\n", icon, task.ID, suffix, html.EscapeString(statusText), link)
+	return fmt.Sprintf("%s  %s%s[%s]\n", icon, id, suffix, html.EscapeString(statusText))
 }
 
 func taskRunningStatus(task *ForwardTask) string {

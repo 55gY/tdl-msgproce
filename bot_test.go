@@ -81,9 +81,9 @@ func TestTaskStatusLine(t *testing.T) {
 		task *ForwardTask
 		want string
 	}{
-		{&ForwardTask{ID: 1}, "⏳  #1 [待处理] <a href=\"https://t.me/a/1\">来源</a>\n"},
-		{&ForwardTask{ID: 2, Album: true}, "⏳  #2 （集合）[待处理] <a href=\"https://t.me/a/1\">来源</a>\n"},
-		{&ForwardTask{ID: 3, VideoOnly: true}, "⏳  #3 （集合-仅视频）[待处理] <a href=\"https://t.me/a/1\">来源</a>\n"},
+		{&ForwardTask{ID: 1}, "⏳  <a href=\"https://t.me/a/1\">#1</a> [待处理]\n"},
+		{&ForwardTask{ID: 2, Album: true}, "⏳  <a href=\"https://t.me/a/1\">#2</a> （集合）[待处理]\n"},
+		{&ForwardTask{ID: 3, VideoOnly: true}, "⏳  <a href=\"https://t.me/a/1\">#3</a> （集合-仅视频）[待处理]\n"},
 	}
 	for _, c := range cases {
 		if got := taskStatusLine("⏳", c.task, "待处理", "https://t.me/a/1"); got != c.want {
