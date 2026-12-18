@@ -1028,26 +1028,6 @@ func (p *MessageProcessor) buildBatchStatusText(batchID int, tasks []*ForwardTas
 	for _, task := range tasks {
 		var statusIcon string
 		var statusText string
-		var taskType string
-
-		// 判断任务类型
-		switch task.Type {
-		case "twitter_download":
-			taskType = "𝕏 Twitter"
-		case "telegram_forward":
-			taskType = "🔗 Telegram转发"
-			if task.VideoOnly {
-				taskType += "（仅视频）"
-			} else if task.Album {
-				taskType += "（合集）"
-			}
-		default:
-			if strings.HasSuffix(task.Link, ".json") {
-				taskType = "📁"
-			} else {
-				taskType = "🔗"
-			}
-		}
 
 		switch task.Status {
 		case "pending":
@@ -1089,7 +1069,7 @@ func (p *MessageProcessor) buildBatchStatusText(batchID int, tasks []*ForwardTas
 			}
 		}
 
-		sb.WriteString(fmt.Sprintf("%s %s #%d [%s] %s\n", statusIcon, taskType, task.ID, statusText, displayLink))
+		sb.WriteString(taskStatusLine(statusIcon, task, statusText, displayLink))
 	}
 
 	// 如果有正在运行的文件任务，添加额外提示
@@ -1152,13 +1132,25 @@ func (p *MessageProcessor) buildGroupedBatchStatusText(batchID int, allTasks []*
 		}
 
 		// 显示任务信息
-		sb.WriteString(fmt.Sprintf("🔗 %s #%d [%s] %s\n", statusIcon, task.ID, statusText, task.Link))
+		sb.WriteString(taskStatusLine(statusIcon, task, statusText, task.Link))
 	}
 
 	// 显示统计信息
 	sb.WriteString(fmt.Sprintf("\n✅成功:%d | ❌失败:%d\n", completed, failed))
 
 	return sb.String()
+}
+
+// taskStatusLine 统一任务状态行：图标  #序号 （集合标记）[状态] 链接
+func taskStatusLine(icon string, task *ForwardTask, statusText, displayLink string) string {
+	suffix := ""
+	switch {
+	case task.VideoOnly:
+		suffix = " （集合-仅视频）"
+	case task.Album:
+		suffix = " （集合）"
+	}
+	return fmt.Sprintf("%s  #%d%s [%s] %s\n", icon, task.ID, suffix, statusText, displayLink)
 }
 
 func taskRunningStatus(task *ForwardTask) string {
@@ -1169,7 +1161,7 @@ func taskRunningStatus(task *ForwardTask) string {
 		}
 		return fmt.Sprintf("%s %d%%", stage, task.Progress)
 	}
-	return fmt.Sprintf("%s中 %d%%", taskTypeLabel(task.Type), task.Progress)
+	return fmt.Sprintf("转发中 %d%%", task.Progress)
 }
 
 func (p *MessageProcessor) handleCallbackQuery(ctx context.Context, bot *tgbotapi.BotAPI, taskManager *TaskManager, query *tgbotapi.CallbackQuery) {
