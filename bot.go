@@ -1146,7 +1146,7 @@ func (p *MessageProcessor) buildGroupedBatchStatusText(batchID int, allTasks []*
 
 // taskStatusLine 统一任务状态行：图标  #序号 （集合标记）[状态] 链接
 func taskStatusLine(icon string, task *ForwardTask, statusText, displayLink string) string {
-	suffix := " "
+	suffix := ""
 	switch {
 	case task.VideoOnly:
 		suffix = " （集合-仅视频）"
@@ -1160,7 +1160,7 @@ func taskStatusLine(icon string, task *ForwardTask, statusText, displayLink stri
 	} else if displayLink != "" {
 		id += " " + html.EscapeString(displayLink)
 	}
-	return fmt.Sprintf("%s  %s%s[%s]\n", icon, id, suffix, html.EscapeString(statusText))
+	return fmt.Sprintf("%s  %s [%s]%s\n", icon, id, html.EscapeString(statusText), suffix)
 }
 
 func taskRunningStatus(task *ForwardTask) string {
