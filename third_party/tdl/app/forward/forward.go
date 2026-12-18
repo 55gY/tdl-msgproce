@@ -115,22 +115,23 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 
 	total := totalMessages(dialogs)
 	iterOpts := iterOptions{
-		manager:  manager,
-		pool:     pool,
-		to:       to,
-		edit:     edit,
-		editFunc: opts.EditFunc,
-		dialogs:  dialogs,
-		mode:     opts.Mode,
-		silent:   opts.Silent,
-		dryRun:   opts.DryRun,
-		grouped:  !opts.Single,
-		delay:    delay,
+		manager:    manager,
+		pool:       pool,
+		to:         to,
+		edit:       edit,
+		forceClone: opts.EditFunc != nil,
+		dialogs:    dialogs,
+		mode:       opts.Mode,
+		silent:     opts.Silent,
+		dryRun:     opts.DryRun,
+		grouped:    !opts.Single,
+		delay:      delay,
 	}
 	fwOpts := forwarder.Options{
 		Pool:        pool,
 		Threads:     threads,
 		MediaFilter: opts.MediaFilter,
+		EditFunc:    opts.EditFunc,
 	}
 	if !opts.DryRun && total > 0 {
 		checkpointKey := forwardResumeKey(iterOpts, target)

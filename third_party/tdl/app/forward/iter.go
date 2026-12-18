@@ -21,18 +21,18 @@ import (
 )
 
 type iterOptions struct {
-	manager  *peers.Manager
-	pool     dcpool.Pool
-	to       *vm.Program
-	edit     *vm.Program
-	editFunc func(msg *tg.Message) (string, []tg.MessageEntityClass, error)
-	dialogs  []*tmessage.Dialog
-	mode     forwarder.Mode
-	silent   bool
-	dryRun   bool
-	grouped  bool
-	delay    time.Duration
-	finished sentMessages
+	manager    *peers.Manager
+	pool       dcpool.Pool
+	to         *vm.Program
+	edit       *vm.Program
+	forceClone bool // EditFunc 在 forwarder 层执行，此处仅强制 clone 模式
+	dialogs    []*tmessage.Dialog
+	mode       forwarder.Mode
+	silent     bool
+	dryRun     bool
+	grouped    bool
+	delay      time.Duration
+	finished   sentMessages
 }
 
 type iter struct {
@@ -165,14 +165,8 @@ func (i *iter) Next(ctx context.Context) bool {
 	}
 
 	var modeOverride forwarder.Mode = -1 // default value is invalid
-	// edit message via callback (local patch)
-	if i.opts.editFunc != nil {
-		text, entities, err := i.opts.editFunc(msg)
-		if err != nil {
-			i.err = errors.Wrap(err, "edit func")
-			return false
-		}
-		msg.Message, msg.Entities = text, entities
+	if i.opts.forceClone {
+		// 文本编辑在 forwarder 层对 caption 载体执行（本地魔改），此处仅强制 clone
 		modeOverride = forwarder.ModeClone
 	} else if i.opts.edit != nil {
 		result, err = texpr.Run(i.opts.edit, exprEnv(from, msg))

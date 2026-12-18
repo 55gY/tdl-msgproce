@@ -40,6 +40,9 @@ type Options struct {
 	// MediaFilter 非 nil 时仅转发返回 true 的消息（合集逐成员筛选）；
 	// 全部被筛掉时 Forward 返回错误。本地魔改新增。
 	MediaFilter func(msg *tg.Message) bool
+	// EditFunc 非 nil 时编辑消息文本：合集作用于 caption 载体成员，
+	// 单转合集成员时从兄弟成员的 caption 提取。本地魔改新增。
+	EditFunc func(msg *tg.Message) (string, []tg.MessageEntityClass, error)
 }
 
 type Forwarder struct {
@@ -78,6 +81,12 @@ func (f *Forwarder) Forward(ctx context.Context) error {
 				continue
 			}
 
+			if f.opts.EditFunc != nil {
+				if err := applyCaptionEdit(grouped, elem.Msg().ID, f.opts.EditFunc); err != nil {
+					return errors.Wrap(err, "edit grouped caption")
+				}
+			}
+
 			if f.opts.MediaFilter != nil {
 				grouped = f.filterGrouped(elem, grouped)
 				if len(grouped) == 0 {
@@ -96,6 +105,12 @@ func (f *Forwarder) Forward(ctx context.Context) error {
 			return errors.Errorf("message %d does not match media filter", elem.Msg().ID)
 		}
 
+		if f.opts.EditFunc != nil {
+			if err := f.applySingleCaptionEdit(ctx, elem); err != nil {
+				return errors.Wrap(err, "edit caption")
+			}
+		}
+
 		if err := f.forwardMessage(ctx, elem); err != nil {
 			// canceled by user, so we directly return error to stop all
 			if errors.Is(err, context.Canceled) {
@@ -108,24 +123,95 @@ func (f *Forwarder) Forward(ctx context.Context) error {
 	return f.opts.Iter.Err()
 }
 
+// captionCarrier 返回合集中带文本的成员（caption 载体），没有返回 nil。
+func captionCarrier(grouped []*tg.Message) *tg.Message {
+	for _, gm := range grouped {
+		if gm.Message != "" {
+			return gm
+		}
+	}
+	return nil
+}
+
+// applyCaptionEdit 对合集执行文本编辑：以 caption 载体的原文为输入，
+// 结果挂到载体上（无载体时挂到链接成员），其余成员文本清空。本地魔改新增。
+func applyCaptionEdit(grouped []*tg.Message, elemID int, editFunc func(msg *tg.Message) (string, []tg.MessageEntityClass, error)) error {
+	if len(grouped) == 0 {
+		return nil
+	}
+	carrier := captionCarrier(grouped)
+	target := carrier
+	if target == nil {
+		for _, gm := range grouped {
+			if gm.ID == elemID {
+				target = gm
+				break
+			}
+		}
+		if target == nil {
+			target = grouped[0]
+		}
+	}
+	text, entities, err := editFunc(target)
+	if err != nil {
+		return err
+	}
+	for _, gm := range grouped {
+		gm.Message, gm.Entities = "", nil
+	}
+	target.Message, target.Entities = text, entities
+	return nil
+}
+
+// transferCaption 筛选后若保留成员无 caption，把被筛掉成员的 caption 转移到第一条保留成员。
+func transferCaption(kept, grouped []*tg.Message) {
+	if len(kept) == 0 || captionCarrier(kept) != nil {
+		return
+	}
+	if carrier := captionCarrier(grouped); carrier != nil {
+		kept[0].Message = carrier.Message
+		kept[0].Entities = carrier.Entities
+	}
+}
+
+// applySingleCaptionEdit 单条转发时的文本编辑：消息属于合集且自身无文本时，
+// 拉取兄弟成员定位 caption 载体，以其原文为输入编辑，结果挂到本条。本地魔改新增。
+func (f *Forwarder) applySingleCaptionEdit(ctx context.Context, elem Elem) error {
+	msg := elem.Msg()
+	if msg.Message == "" {
+		if _, ok := msg.GetGroupedID(); ok {
+			grouped, err := tutil.GetGroupedMessages(ctx, f.opts.Pool.Default(ctx), elem.From().InputPeer(), msg)
+			if err == nil {
+				if carrier := captionCarrier(grouped); carrier != nil {
+					text, entities, err := f.opts.EditFunc(carrier)
+					if err != nil {
+						return err
+					}
+					msg.Message, msg.Entities = text, entities
+					return nil
+				}
+			}
+		}
+	}
+	text, entities, err := f.opts.EditFunc(msg)
+	if err != nil {
+		return err
+	}
+	msg.Message, msg.Entities = text, entities
+	return nil
+}
+
 // filterGrouped 按 MediaFilter 筛选合集成员；被筛掉的链接成员若带 caption
 // （如 Edit 后的标签+来源），转移到保留下来的第一条上。本地魔改新增。
 func (f *Forwarder) filterGrouped(elem Elem, grouped []*tg.Message) []*tg.Message {
 	kept := make([]*tg.Message, 0, len(grouped))
-	elemKept := false
 	for _, gm := range grouped {
 		if f.opts.MediaFilter(gm) {
 			kept = append(kept, gm)
-			if gm.ID == elem.Msg().ID {
-				elemKept = true
-			}
 		}
 		f.sent[f.tuple(elem.From(), gm)] = struct{}{}
 	}
-	if !elemKept && len(kept) > 0 && elem.Msg().Message != "" {
-		kept[0].Message = elem.Msg().Message
-		kept[0].Entities = elem.Msg().Entities
-	}
+	transferCaption(kept, grouped)
 	return kept
 }
 

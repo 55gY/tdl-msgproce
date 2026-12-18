@@ -34,3 +34,12 @@ go build ./...
 ```
 
 修改 API 请求格式时，必须分别验证订阅请求（`sub_url`）和节点请求（`ss`）是否符合 `subs-check` API 契约。
+
+## 魔改 tdl（third_party）
+
+- `third_party/tdl`、`tdl-core`、`tdl-extension` 是上游 iyear/tdl 三模块源码拷贝（当前 master `1ed97ab`），经 go.mod replace 引用，AGPL-3.0（根目录 LICENSE）。补丁清单见 `third_party/README.md`。
+- 宿主 tdl 只负责登录 session 与启动扩展；上传/下载/转发/监听全在扩展进程内执行，魔改随扩展发版。install.sh 固定宿主 tdl v0.20.4，不要改回拉最新版。
+- 跟进上游新提交时：整模块替换后按 `third_party/README.md` 清单重打补丁，`go mod tidy` 后跑全量验证；上游要求 Go 1.25.8，workflow 同步 1.25。
+- 魔改补丁面：`core/forwarder` 媒体过滤 + EditFunc（合集 caption 载体处理）、`core/storage` Memory、`app/forward`/`app/up` 进度回调与显式参数（去 viper 全局配置依赖）。新增能力优先加在这一层，不要恢复 stdout 抓进度、全局锁、expr 表达式编辑等旧 workaround。
+- Bot 链接参数：`-a` 合集全部、`-v` 仅合集视频、同行 `#标签` 自定义标签；来源拼得出链接才显示可点击「来源」，拼不出整行不显示。
+- 提交信息必须带版本号（如 v1.0.75），否则 release workflow 不发版。

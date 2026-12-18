@@ -123,7 +123,7 @@ sha256sum -c checksums.txt
 
 ### release.yml
 
-- **Go 版本**: 1.21
+- **Go 版本**: 1.25
 - **CGO**: 禁用 (`CGO_ENABLED=0`)
 - **编译选项**: `-ldflags="-s -w"` (压缩二进制)
 - **架构**: Linux/Windows AMD64
@@ -182,7 +182,7 @@ git commit -m "docs: 更新 README 安装说明"
 
 ### 构建失败
 
-1. 检查 Go 版本是否 >= 1.21
+1. 检查 Go 版本是否 >= 1.25
 2. 确认 go.mod 依赖完整
 3. 查看 Actions 日志详细错误
 
