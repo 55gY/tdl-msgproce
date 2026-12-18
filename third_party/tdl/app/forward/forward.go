@@ -44,12 +44,13 @@ type Options struct {
 
 	// 以下为本地魔改新增：显式参数与回调，零值时回退 viper/原行为，
 	// 供扩展等没有 CLI viper 默认值的场景使用。
-	EditFunc    func(msg *tg.Message) (string, []tg.MessageEntityClass, error)
-	MediaFilter func(msg *tg.Message) bool
-	Progress    forwarder.Progress
-	PoolSize    int64
-	Threads     int
-	Delay       time.Duration
+	EditFunc     func(msg *tg.Message) (string, []tg.MessageEntityClass, error)
+	MediaFilter  func(msg *tg.Message) bool
+	ClearSpoiler bool
+	Progress     forwarder.Progress
+	PoolSize     int64
+	Threads      int
+	Delay        time.Duration
 }
 
 func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Options) (rerr error) {
@@ -128,10 +129,11 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 		delay:      delay,
 	}
 	fwOpts := forwarder.Options{
-		Pool:        pool,
-		Threads:     threads,
-		MediaFilter: opts.MediaFilter,
-		EditFunc:    opts.EditFunc,
+		Pool:         pool,
+		Threads:      threads,
+		MediaFilter:  opts.MediaFilter,
+		EditFunc:     opts.EditFunc,
+		ClearSpoiler: opts.ClearSpoiler,
 	}
 	if !opts.DryRun && total > 0 {
 		checkpointKey := forwardResumeKey(iterOpts, target)

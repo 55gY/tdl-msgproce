@@ -191,6 +191,7 @@ func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, tar
 		EditFunc:    editFunc,
 		MediaFilter: mediaFilter,
 		Continue:    true, // 有未完成 checkpoint 时自动续传，不交互询问
+		ClearSpoiler: mode == forwarder.ModeClone, // 去除剧透遮罩，direct 模式服务端转发改不了
 	}
 	if onProgress != nil {
 		opts.Progress = &forwardProgress{onProgress: onProgress}

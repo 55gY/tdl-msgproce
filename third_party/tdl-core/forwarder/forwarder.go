@@ -43,6 +43,8 @@ type Options struct {
 	// EditFunc 非 nil 时编辑消息文本：合集作用于 caption 载体成员，
 	// 单转合集成员时从兄弟成员的 caption 提取。本地魔改新增。
 	EditFunc func(msg *tg.Message) (string, []tg.MessageEntityClass, error)
+	// ClearSpoiler 为 true 时去除媒体的剧透遮罩（spoiler）再转发。本地魔改新增。
+	ClearSpoiler bool
 }
 
 type Forwarder struct {
@@ -121,6 +123,16 @@ func (f *Forwarder) Forward(ctx context.Context) error {
 	}
 
 	return f.opts.Iter.Err()
+}
+
+// clearSpoiler 去除单条消息媒体的剧透遮罩标记。本地魔改新增。
+func clearSpoiler(msg *tg.Message) {
+	switch m := msg.Media.(type) {
+	case *tg.MessageMediaPhoto:
+		m.Spoiler = false
+	case *tg.MessageMediaDocument:
+		m.Spoiler = false
+	}
 }
 
 // captionCarrier 返回合集中带文本的成员（caption 载体），没有返回 nil。
@@ -216,6 +228,12 @@ func (f *Forwarder) filterGrouped(elem Elem, grouped []*tg.Message) []*tg.Messag
 }
 
 func (f *Forwarder) forwardMessage(ctx context.Context, elem Elem, grouped ...*tg.Message) (rerr error) {
+	if f.opts.ClearSpoiler {
+		clearSpoiler(elem.Msg())
+		for _, gm := range grouped {
+			clearSpoiler(gm)
+		}
+	}
 	allGrouped := grouped
 	wasSent := f.opts.WasSent
 	if !elem.AsDryRun() && wasSent != nil {
