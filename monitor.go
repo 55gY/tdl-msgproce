@@ -14,6 +14,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -787,7 +788,7 @@ func (p *MessageProcessor) recloneForwardedMessageGroup(ctx context.Context, msg
 	fmt.Printf("✅ 开始克隆转发消息集合 (原消息ID=%d, 频道ID=%d, 消息链接=%s, 消息数量=%d)\n", msg.ID, channelID, msgLink, len(messageIDs))
 
 	// 使用现有的 forwardFromLink 方法，Single 设为 false：让 tdl 自动检测消息集合并作为专辑转发
-	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, msg, captionSuffix); err != nil {
+	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, strconv.Quote(buildCloneCaption(msg, captionSuffix))); err != nil {
 		return fmt.Errorf("克隆转发失败: %w", err)
 	}
 
@@ -828,7 +829,7 @@ func (p *MessageProcessor) recloneForwardedMessage(ctx context.Context, msg *tg.
 
 	// 使用现有的 forwardFromLink 方法，配置中的 forward_mode 已设为 clone
 	// Single 设为 false 以提高批量转发效率
-	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, msg, captionSuffix); err != nil {
+	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, strconv.Quote(buildCloneCaption(msg, captionSuffix))); err != nil {
 		return fmt.Errorf("克隆转发失败: %w", err)
 	}
 

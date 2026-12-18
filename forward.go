@@ -149,6 +149,32 @@ func buildCloneCaption(msg *tg.Message, suffix string) string {
 	return strings.Join(parts, "\n")
 }
 
+
+// buildSourceEditExpr 构造 Bot t.me 链接克隆的 Edit 表达式：仅保留 #标签 + 换行 + 可点击的来源链接
+// 与无头克隆 buildCloneCaption 一致；无标签（纯媒体/相册非 caption 成员）时只留来源链接
+// 表达式内以「# 前加空格再切分」提取标签，与正则 #[^\s#]+ 等价（内嵌标签、#x#y 均可）
+func buildSourceEditExpr(link string) string {
+	url := strings.TrimSpace(link)
+	switch {
+	case strings.HasPrefix(url, "@"):
+		url = "https://t.me/" + strings.TrimPrefix(url, "@")
+	case !strings.Contains(url, "://"):
+		url = "https://" + url
+	}
+	src := `<a href="` + html.EscapeString(url) + `">来源</a>`
+	tags := `join(filter(split(replace(replace(replace(replace(Message.Message, "\n", " "), "\r", " "), "\t", " "), "#", " #"), " "), {# startsWith "#" && len(#) > 1}), " ")`
+	escaped := `replace(replace(replace(tags, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")`
+	return `let tags = ` + tags + `; tags == "" ? ` + strconv.Quote(src) + ` : ` + escaped + ` + ` + strconv.Quote("\n"+src)
+}
+
+// botSourceEdit Bot 转发 t.me 链接时的 Edit 表达式；来源开关关闭或 direct 模式（带转发头）时返回空，不改原文
+func (p *MessageProcessor) botSourceEdit(link string) string {
+	if !p.sourceLinkEnabled() || p.config.Bot.ForwardMode == "direct" {
+		return ""
+	}
+	return buildSourceEditExpr(link)
+}
+
 // forwardFromLink 使用 tdl 的 forward 功能转发消息
 // 支持格式:
 // - https://t.me/channel/123
@@ -156,9 +182,9 @@ func buildCloneCaption(msg *tg.Message, suffix string) string {
 // - @channel_username
 // target: 可选的转发目标 ID，为 nil 时使用配置文件中的默认目标
 // single: 是否单条模式，true 时逐条转发，false 时批量转发
-// msg: 可选原始消息，传入时仅保留 #标签 文本
-// captionSuffix: 可选文本后缀（如来源链接 HTML 片段），附在 #标签 之后
-func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, target *int64, onProgress func(int, string), single bool, msg *tg.Message, captionSuffix string) error {
+// edit: 可选 tdl Edit 表达式（结果按 HTML 解析），空字符串表示不改原文；
+// 无头克隆传 strconv.Quote(buildCloneCaption(...))，Bot t.me 链接传 botSourceEdit(...)
+func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, target *int64, onProgress func(int, string), single bool, edit string) error {
 	fmt.Printf("✅ 开始转发 (link=%s)\n", link)
 
 	// 确定转发目标
@@ -191,8 +217,8 @@ func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, tar
 			Single: single,                      // 是否单条模式：true 时逐条转发，false 时批量转发
 			Desc:   false,                       // 是否降序
 		}
-		if msg != nil || captionSuffix != "" {
-			opts.Edit = strconv.Quote(buildCloneCaption(msg, captionSuffix))
+		if edit != "" {
+			opts.Edit = edit
 		}
 		client := p.ext.Client()
 		if err := forward.Run(ctx, client, kvd, opts); err != nil {
@@ -269,8 +295,8 @@ func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, tar
 		Single: single,                      // 是否单条模式：true 时逐条转发，false 时批量转发
 		Desc:   false,                       // 是否降序
 	}
-	if msg != nil || captionSuffix != "" {
-		opts.Edit = strconv.Quote(buildCloneCaption(msg, captionSuffix))
+	if edit != "" {
+		opts.Edit = edit
 	}
 
 	// 调用 tdl 的 forward 功能

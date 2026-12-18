@@ -49,7 +49,7 @@ type MonitorConfig struct {
 	Features struct {
 		FetchHistoryCount   int  `yaml:"fetch_history_count"`   // 获取历史消息数量（>0开启，<=0关闭）
 		AutoRecloneForwards bool `yaml:"auto_reclone_forwards"` // 是否自动克隆 forward_target 频道的转发消息
-		AutoRecloneSourceLink *bool `yaml:"auto_reclone_source_link"` // 克隆转发/X下载上传后是否附带来源链接（nil/true=附带，false=不附带）
+		AutoRecloneSourceLink *bool `yaml:"auto_reclone_source_link"` // 克隆转发/Bot t.me链接克隆/X下载上传后是否附带来源链接（nil/true=附带，false=不附带）
 	} `yaml:"features"`
 
 	Channels          []int64 `yaml:"channels"`

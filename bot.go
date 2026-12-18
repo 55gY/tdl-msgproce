@@ -29,6 +29,7 @@ type ForwardTask struct {
 	Link          string
 	Type          string // telegram_forward 或 twitter_download
 	Caption       string // Twitter 上传时使用的标签 caption
+	Album         bool   // 是否合集转发（链接后带 -a 标记时为 true）
 	UserID        int64
 	Status        string   // pending, running, completed, cancelled, failed
 	Progress      int      // 当前阶段 0-100 进度百分比
@@ -229,6 +230,7 @@ func (p *MessageProcessor) handleBotMessage(ctx context.Context, bot *tgbotapi.B
 				"• 发送订阅链接添加到监听\n\n"+
 				"🔗 支持格式:\n"+
 				"• https://t.me/channel/123\n"+
+				"• 合集转发: 链接后加 -a，如 https://t.me/channel/123 -a\n"+
 				"• @channel_username\n"+
 				"• 📄 目标ID.json\n"+
 				"• 订阅链接 (http/https)\n"+
@@ -277,9 +279,12 @@ func (p *MessageProcessor) handleBotMessage(ctx context.Context, bot *tgbotapi.B
 	}
 
 	// 先提取并去重 Telegram/Twitter 任务链接，避免通用 HTTPS 解析将 X 链接当成订阅链接。
-	tgLinks := extractTelegramLinks(text)
+	linkTasks := extractTelegramLinkTasks(text)
 	twitterLinks := extractTwitterLinks(text)
-	links := uniqueBotLinks(append(append([]string{}, tgLinks...), twitterLinks...))
+	for _, link := range twitterLinks {
+		linkTasks = append(linkTasks, botLinkTask{Link: link})
+	}
+	linkTasks = uniqueBotLinkTasks(linkTasks)
 
 	// 同一条 Bot 消息可以同时包含订阅链接和 Twitter/X 链接；订阅仍按原流程提交，Twitter 进入下载任务。
 	allLinks := p.ExtractAllLinks(text)
@@ -294,7 +299,7 @@ func (p *MessageProcessor) handleBotMessage(ctx context.Context, bot *tgbotapi.B
 		p.handleSubscriptionLinks(ctx, bot, msg, uniqueBotLinks(nonTgTwitterLinks))
 	}
 
-	if len(links) == 0 {
+	if len(linkTasks) == 0 {
 		// 节点/订阅链接已经交给现有 monitor 链路处理，不能再落入转发链接的无效提示。
 		if len(nonTgTwitterLinks) > 0 {
 			return
@@ -313,9 +318,10 @@ func (p *MessageProcessor) handleBotMessage(ctx context.Context, bot *tgbotapi.B
 
 	// 创建批量任务
 	batchID := taskManager.GetNextBatchID(msg.From.ID)
-	tasks := make([]*ForwardTask, 0, len(links))
+	tasks := make([]*ForwardTask, 0, len(linkTasks))
 	caption := extractHashtagCaption(text)
-	for _, link := range links {
+	for _, lt := range linkTasks {
+		link := lt.Link
 		taskID := taskManager.GetNextTaskID(msg.From.ID)
 		taskType := "telegram_forward"
 		taskCaption := ""
@@ -328,6 +334,7 @@ func (p *MessageProcessor) handleBotMessage(ctx context.Context, bot *tgbotapi.B
 			Link:      link,
 			Type:      taskType,
 			Caption:   taskCaption,
+			Album:     lt.Album,
 			UserID:    msg.From.ID,
 			Status:    "pending",
 			Cancelled: false,
@@ -675,30 +682,45 @@ func uniqueBotLinks(links []string) []string {
 	return result
 }
 
-// extractTelegramLinks 提取 Telegram 链接
-func extractTelegramLinks(text string) []string {
-	var links []string
+// botLinkTask Bot 消息中提取出的单个链接任务
+type botLinkTask struct {
+	Link  string
+	Album bool // 链接后带 -a 标记时为 true，表示合集转发
+}
 
-	// 分割文本（空格或换行）
-	parts := strings.Fields(text)
-
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-
-		// 匹配 t.me 链接
-		if strings.Contains(part, "t.me/") {
-			links = append(links, part)
-			continue
-		}
-
-		// 匹配 @username
-		if strings.HasPrefix(part, "@") && len(part) > 1 {
-			links = append(links, part)
-			continue
+// extractTelegramLinkTasks 按行提取 Telegram 链接；链接后紧跟独立的 -a 标记时该链接按合集转发
+// 例：t.me/a/11 -a 转合集，同消息内其他未带 -a 的链接仍转单条，互不影响
+func extractTelegramLinkTasks(text string) []botLinkTask {
+	var tasks []botLinkTask
+	for _, line := range strings.Split(text, "\n") {
+		parts := strings.Fields(line)
+		for i, part := range parts {
+			isLink := strings.Contains(part, "t.me/") || (strings.HasPrefix(part, "@") && len(part) > 1)
+			if !isLink {
+				continue
+			}
+			album := i+1 < len(parts) && parts[i+1] == "-a"
+			tasks = append(tasks, botLinkTask{Link: part, Album: album})
 		}
 	}
+	return tasks
+}
 
-	return links
+// uniqueBotLinkTasks 按链接去重（保持顺序）；同一链接带与不带 -a 各出现一次时合集胜出
+func uniqueBotLinkTasks(tasks []botLinkTask) []botLinkTask {
+	index := make(map[string]int, len(tasks))
+	result := make([]botLinkTask, 0, len(tasks))
+	for _, t := range tasks {
+		if i, exists := index[t.Link]; exists {
+			if t.Album {
+				result[i].Album = true
+			}
+			continue
+		}
+		index[t.Link] = len(result)
+		result = append(result, t)
+	}
+	return result
 }
 
 // SubscriptionRequest 订阅或节点请求结构
@@ -984,6 +1006,9 @@ func (p *MessageProcessor) buildBatchStatusText(batchID int, tasks []*ForwardTas
 			taskType = "𝕏 Twitter"
 		case "telegram_forward":
 			taskType = "🔗 Telegram转发"
+			if task.Album {
+				taskType += "（合集）"
+			}
 		default:
 			if strings.HasSuffix(task.Link, ".json") {
 				taskType = "📁"
@@ -1189,7 +1214,7 @@ func (p *MessageProcessor) executeBatchTasksWithTarget(ctx context.Context, bot 
 		}
 
 		// 执行转发（传入进度回调和自定义目标）
-		err := p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, true, nil, "")
+		err := p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, !task.Album, p.botSourceEdit(task.Link))
 
 		// 检查context是否被取消
 		if ctx.Err() == context.Canceled {
@@ -1349,7 +1374,7 @@ func (p *MessageProcessor) executeGroupedBatchTasksWithTarget(ctx context.Contex
 			if task.Type == "twitter_download" {
 				err = p.processTwitterLink(ctx, task.Link, task.Caption, onProgress)
 			} else {
-				err = p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, true, nil, "")
+				err = p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, !task.Album, p.botSourceEdit(task.Link))
 			}
 
 			// 检查context是否被取消
@@ -1502,7 +1527,7 @@ func (p *MessageProcessor) executeBatchTasks(ctx context.Context, bot *tgbotapi.
 		if task.Type == "twitter_download" {
 			err = p.processTwitterLink(ctx, task.Link, task.Caption, onProgress)
 		} else {
-			err = p.forwardFromLink(ctx, task.Link, nil, onProgress, true, nil, "")
+			err = p.forwardFromLink(ctx, task.Link, nil, onProgress, !task.Album, p.botSourceEdit(task.Link))
 		}
 
 		// 检查context是否被取消

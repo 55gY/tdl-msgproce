@@ -114,6 +114,8 @@ chmod +x install.sh
 - ✅ 支持单个频道/链接转发
 - ✅ 可配置转发间隔（定时任务）
 - ✅ clone 模式：完整克隆消息格式
+- ✅ clone 模式下 Bot 转发 t.me 链接时文本仅保留 #标签并附带可点击的「来源」链接（`auto_reclone_source_link`，默认开启；关闭时保留完整原文）
+- ✅ Bot 转发 t.me 链接默认单条；链接后加 `-a` 标记（如 `https://t.me/channel/123 -a`）则整组 album 合集转发，同一消息内逐条生效、互不影响
 - ✅ copy 模式：简单复制
 - ✅ 统一转发到指定目标聊天
 
@@ -184,7 +186,7 @@ monitor:
   features:
     fetch_history_count: 100  # >0 开启并获取指定数量，<=0 关闭
     auto_reclone_forwards: true  # 是否自动克隆 forward_target 频道的转发消息（去除转发头）
-    auto_reclone_source_link: true  # 克隆转发/X下载上传后附带来源链接（默认开启，false 关闭）
+    auto_reclone_source_link: true  # 克隆转发/Bot t.me链接克隆/X下载上传后附带来源链接（默认开启，false 关闭）
   
   # 监听的频道ID列表
   channels:

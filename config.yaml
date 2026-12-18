@@ -35,7 +35,7 @@ monitor:
   features:
     fetch_history_count: 500  # 获取历史消息数量（>0 则开启并获取指定数量，<=0 则关闭功能）
     auto_reclone_forwards: true  # 是否自动克隆 forward_target 频道的转发消息（去除转发头，避免来源频道封禁时内容失效）
-    auto_reclone_source_link: true  # 克隆转发/X下载上传后文本末尾附带可点击的「来源」链接（默认开启，false 关闭）
+    auto_reclone_source_link: true  # 克隆转发/Bot t.me链接克隆/X下载上传后文本末尾附带可点击的「来源」链接（默认开启，false 关闭）
 
   # 要监听的频道ID列表
   channels:
