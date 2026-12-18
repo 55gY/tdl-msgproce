@@ -40,14 +40,16 @@ type Options struct {
 	Single bool
 	Desc   bool
 
+	Continue, Restart bool
+
 	// 以下为本地魔改新增：显式参数与回调，零值时回退 viper/原行为，
 	// 供扩展等没有 CLI viper 默认值的场景使用。
-	EditFunc    func(msg *tg.Message) (string, []tg.MessageEntityClass, error) // 非 nil 时替代 Edit 表达式
-	MediaFilter func(msg *tg.Message) bool                                     // 仅转发返回 true 的消息（合集逐成员筛选）
-	Progress    forwarder.Progress                                             // 非 nil 时用回调报告进度，不渲染进度条
-	PoolSize    int64                                                          // 0 回退 viper，仍为 0 用 8
-	Threads     int                                                            // 0 回退 viper，仍为 0 用 4
-	Delay       time.Duration                                                  // 0 回退 viper
+	EditFunc    func(msg *tg.Message) (string, []tg.MessageEntityClass, error)
+	MediaFilter func(msg *tg.Message) bool
+	Progress    forwarder.Progress
+	PoolSize    int64
+	Threads     int
+	Delay       time.Duration
 }
 
 func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Options) (rerr error) {
@@ -101,7 +103,7 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 
 	manager := peers.Options{Storage: storage.NewPeers(kvd)}.Build(pool.Default(ctx))
 
-	to, err := resolveDest(ctx, manager, opts.To)
+	to, target, err := resolveDest(ctx, manager, opts.To)
 	if err != nil {
 		return errors.Wrap(err, "resolve dest peer")
 	}
@@ -111,37 +113,56 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 		return errors.Wrap(err, "resolve edit")
 	}
 
-	progress := opts.Progress
-	if progress == nil {
+	total := totalMessages(dialogs)
+	iterOpts := iterOptions{
+		manager:  manager,
+		pool:     pool,
+		to:       to,
+		edit:     edit,
+		editFunc: opts.EditFunc,
+		dialogs:  dialogs,
+		mode:     opts.Mode,
+		silent:   opts.Silent,
+		dryRun:   opts.DryRun,
+		grouped:  !opts.Single,
+		delay:    delay,
+	}
+	fwOpts := forwarder.Options{
+		Pool:        pool,
+		Threads:     threads,
+		MediaFilter: opts.MediaFilter,
+	}
+	if !opts.DryRun && total > 0 {
+		checkpointKey := forwardResumeKey(iterOpts, target)
+		finished, err := loadProgress(ctx, kvd, checkpointKey, opts)
+		if err != nil {
+			return err
+		}
+		iterOpts.finished = finished
+		fwOpts.WasSent = finished.wasSent
+		fwOpts.OnSent = finished.record
+		total -= finished.countCompleted(dialogs)
+
+		defer func() {
+			multierr.AppendInto(&rerr, finishProgress(context.WithoutCancel(ctx), kvd, checkpointKey, finished, rerr))
+		}()
+	}
+
+	fwOpts.Iter = newIter(iterOpts)
+	if opts.Progress != nil {
+		fwOpts.Progress = opts.Progress
+	} else {
 		fwProgress := prog.New(pw.FormatNumber)
-		fwProgress.SetNumTrackersExpected(totalMessages(dialogs))
-		prog.EnablePS(ctx, fwProgress)
-		progress = newProgress(fwProgress)
+		fwProgress.SetNumTrackersExpected(total)
+		if !viper.GetBool(consts.FlagDisableProgressPS) {
+			prog.EnablePS(ctx, fwProgress)
+		}
+		fwOpts.Progress = newProgress(fwProgress)
 		go fwProgress.Render()
 		defer prog.Wait(ctx, fwProgress)
 	}
 
-	fw := forwarder.New(forwarder.Options{
-		Pool: pool,
-		Iter: newIter(iterOptions{
-			manager:  manager,
-			pool:     pool,
-			to:       to,
-			edit:     edit,
-			editFunc: opts.EditFunc,
-			dialogs:  dialogs,
-			mode:     opts.Mode,
-			silent:   opts.Silent,
-			dryRun:   opts.DryRun,
-			grouped:  !opts.Single,
-			delay:    delay,
-		}),
-		Progress:    progress,
-		Threads:     threads,
-		MediaFilter: opts.MediaFilter,
-	})
-
-	return fw.Forward(ctx)
+	return forwarder.New(fwOpts).Forward(ctx)
 }
 
 func collectDialogs(ctx context.Context, input []string, desc bool) ([]*tmessage.Dialog, error) {
@@ -180,31 +201,32 @@ func collectDialogs(ctx context.Context, input []string, desc bool) ([]*tmessage
 	return dialogs, nil
 }
 
-// resolveDest parses the input string and returns a vm.Program. It can be a CHAT, a text or a file based on expression engine.
-func resolveDest(ctx context.Context, manager *peers.Manager, input string) (*vm.Program, error) {
-	compile := func(i string) (*vm.Program, error) {
+// resolveDest compiles the destination and returns the resolved peer for a direct CHAT argument.
+func resolveDest(ctx context.Context, manager *peers.Manager, input string) (*vm.Program, tg.InputPeerClass, error) {
+	compile := func(i string, peer tg.InputPeerClass) (*vm.Program, tg.InputPeerClass, error) {
 		// we pass empty peer and message to enable type checking
-		return expr.Compile(i, expr.Env(exprEnv(nil, nil)))
+		program, err := expr.Compile(i, expr.Env(exprEnv(nil, nil)))
+		return program, peer, err
 	}
 
 	// default
 	if input == "" {
-		return compile(`""`)
+		return compile(`""`, nil)
 	}
 
 	// file
 	if exp, err := os.ReadFile(input); err == nil {
-		return compile(string(exp))
+		return compile(string(exp), nil)
 	}
 
 	// chat
-	if _, err := tutil.GetInputPeer(ctx, manager, input); err == nil {
+	if peer, err := tutil.GetInputPeer(ctx, manager, input); err == nil {
 		// convert to const string
-		return compile(fmt.Sprintf(`"%s"`, input))
+		return compile(fmt.Sprintf(`"%s"`, input), peer.InputPeer())
 	}
 
 	// text
-	return compile(input)
+	return compile(input, nil)
 }
 
 // resolveEdit returns nil if input is empty, otherwise it returns a vm.Program. It can be a text or a file based on expression engine.

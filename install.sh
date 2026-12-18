@@ -86,9 +86,9 @@ download_tdl() {
     
     echo "检测到系统: $os/$arch"
     
-    # 宿主 tdl 固定 v0.20.0：扩展内置魔改版 tdl v0.20.0，宿主只负责 session 与启动扩展，
+    # 宿主 tdl 固定 v0.20.4：扩展内置魔改版 tdl（master 1ed97ab），宿主只负责 session 与启动扩展，
     # 固定版本避免上游改扩展协议导致不兼容
-    local latest_version="v0.20.0"
+    local latest_version="v0.20.4"
     echo "宿主 tdl 版本: $latest_version（固定）"
     
     # 构建下载链接（修正大小写）

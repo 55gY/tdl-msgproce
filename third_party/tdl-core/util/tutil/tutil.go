@@ -13,6 +13,9 @@ import (
 	"github.com/gotd/td/tg"
 )
 
+// ErrMessageDeleted is returned when a message is detected as deleted.
+var ErrMessageDeleted = errors.New("message may be deleted")
+
 // ParseMessageLink return dialog id, msg id, error
 func ParseMessageLink(ctx context.Context, manager *peers.Manager, s string) (peers.Peer, int, error) {
 	parse := func(from, msg string) (peers.Peer, int, error) {
@@ -187,7 +190,7 @@ func GetSingleMessage(ctx context.Context, c *tg.Client, peer tg.InputPeerClass,
 
 	// check if message is deleted
 	if m.GetID() != msg {
-		return nil, errors.Errorf("the message %d/%d may be deleted", GetInputPeerID(peer), msg)
+		return nil, fmt.Errorf("the message %d/%d: %w", GetInputPeerID(peer), msg, ErrMessageDeleted)
 	}
 
 	return m, nil
@@ -221,7 +224,7 @@ func GetGroupedMessages(ctx context.Context, c *tg.Client, peer tg.InputPeerClas
 		BatchSize(batchSize).Iter()
 
 	messages := make([]*tg.Message, 0, batchSize)
-	for i := 0; it.Next(ctx) && i < batchSize; i++ {
+	for i := 0; i < batchSize && it.Next(ctx); i++ {
 		m, ok := it.Value().Msg.(*tg.Message)
 		if !ok {
 			continue
@@ -241,6 +244,9 @@ func GetGroupedMessages(ctx context.Context, c *tg.Client, peer tg.InputPeerClas
 		} else {
 			messages = append(messages, m)
 		}
+	}
+	if err := it.Err(); err != nil {
+		return nil, errors.Wrap(err, "get grouped messages")
 	}
 
 	// reverse messages from oldest to latest, so we can forward them in order

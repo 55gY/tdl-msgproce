@@ -27,17 +27,18 @@ import (
 )
 
 type Options struct {
-	Dir        string
-	RewriteExt bool
-	SkipSame   bool
-	Template   string
-	URLs       []string
-	Files      []string
-	Include    []string
-	Exclude    []string
-	Desc       bool
-	Takeout    bool
-	Group      bool // auto detect grouped message
+	Dir          string
+	RewriteExt   bool
+	SkipSame     bool
+	Template     string
+	URLs         []string
+	Files        []string
+	Include      []string
+	Exclude      []string
+	Desc         bool
+	Takeout      bool
+	Group        bool // auto detect grouped message
+	VideoQuality VideoQuality
 
 	// resume opts
 	Continue, Restart bool
@@ -69,8 +70,9 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 	logctx.From(ctx).Debug("Collect dialogs",
 		zap.Any("dialogs", dialogs))
 
+	selector := newMediaSelector(ctx, c.API(), opts.VideoQuality)
 	if opts.Serve {
-		return serve(ctx, kvd, pool, dialogs, opts.Port, opts.Takeout)
+		return serve(ctx, kvd, pool, dialogs, opts.Port, opts.Takeout, selector)
 	}
 
 	manager := peers.Options{Storage: storage.NewPeers(kvd)}.Build(pool.Default(ctx))
@@ -79,6 +81,7 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 	if err != nil {
 		return err
 	}
+	it.media = selector
 
 	if !opts.Restart {
 		// resume download and ask user to continue
@@ -99,7 +102,9 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 
 	dlProgress := prog.New(utils.Byte.FormatBinaryBytes)
 	dlProgress.SetNumTrackersExpected(it.Total())
-	prog.EnablePS(ctx, dlProgress)
+	if !viper.GetBool(consts.FlagDisableProgressPS) {
+		prog.EnablePS(ctx, dlProgress)
+	}
 
 	options := downloader.Options{
 		Pool:     pool,
@@ -119,7 +124,23 @@ func Run(ctx context.Context, c *telegram.Client, kvd storage.Storage, opts Opti
 	color.Green("All files will be downloaded to '%s' dir", opts.Dir)
 
 	go dlProgress.Render()
-	defer prog.Wait(ctx, dlProgress)
+	defer func() {
+		prog.Wait(ctx, dlProgress)
+
+		// Notify user if any messages were skipped due to deletion
+		// This is deferred to ensure it shows after progress rendering completes
+		if skipped := it.SkippedDeleted(); skipped > 0 {
+			deletedIDs := it.DeletedIDs()
+			if len(deletedIDs) <= 5 {
+				// Show all IDs if 5 or fewer
+				color.Yellow("⚠️  %d message(s) were skipped because they were deleted: %v", skipped, deletedIDs)
+			} else {
+				// Show first 5 and indicate there are more
+				color.Yellow("⚠️  %d message(s) were skipped because they were deleted: %v... and %d more",
+					skipped, deletedIDs[:5], len(deletedIDs)-5)
+			}
+		}
+	}()
 
 	return downloader.New(options).Download(ctx, limit)
 }

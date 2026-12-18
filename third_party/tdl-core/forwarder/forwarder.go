@@ -3,6 +3,7 @@ package forwarder
 import (
 	"context"
 	"math/rand"
+	"slices"
 	"time"
 
 	"github.com/go-faster/errors"
@@ -29,6 +30,13 @@ type Options struct {
 	Threads  int
 	Iter     Iter
 	Progress Progress
+
+	// WasSent identifies messages already sent as part of an unfinished album.
+	WasSent func(from peers.Peer, id int) bool
+	// OnSent reports successful sends. For a completed album, ids includes its
+	// previously sent members as well.
+	OnSent func(from peers.Peer, ids []int, complete bool)
+
 	// MediaFilter 非 nil 时仅转发返回 true 的消息（合集逐成员筛选）；
 	// 全部被筛掉时 Forward 返回错误。本地魔改新增。
 	MediaFilter func(msg *tg.Message) bool
@@ -41,6 +49,7 @@ type Forwarder struct {
 }
 
 type tuple struct {
+	kind uint32
 	from int64
 	msg  int
 }
@@ -64,6 +73,8 @@ func (f *Forwarder) Forward(ctx context.Context) error {
 		if _, ok := elem.Msg().GetGroupedID(); ok && elem.AsGrouped() {
 			grouped, err := tutil.GetGroupedMessages(ctx, f.opts.Pool.Default(ctx), elem.From().InputPeer(), elem.Msg())
 			if err != nil {
+				f.opts.Progress.OnAdd(elem)
+				f.opts.Progress.OnDone(elem, err)
 				continue
 			}
 
@@ -109,7 +120,6 @@ func (f *Forwarder) filterGrouped(elem Elem, grouped []*tg.Message) []*tg.Messag
 				elemKept = true
 			}
 		}
-		// 被筛掉的成员也标记已发送，避免迭代到它时重复处理
 		f.sent[f.tuple(elem.From(), gm)] = struct{}{}
 	}
 	if !elemKept && len(kept) > 0 && elem.Msg().Message != "" {
@@ -120,15 +130,46 @@ func (f *Forwarder) filterGrouped(elem Elem, grouped []*tg.Message) []*tg.Messag
 }
 
 func (f *Forwarder) forwardMessage(ctx context.Context, elem Elem, grouped ...*tg.Message) (rerr error) {
+	allGrouped := grouped
+	wasSent := f.opts.WasSent
+	if !elem.AsDryRun() && wasSent != nil {
+		switch {
+		case len(grouped) == 0:
+			if wasSent(elem.From(), elem.Msg().ID) {
+				return nil
+			}
+		default:
+			grouped = slices.DeleteFunc(slices.Clone(grouped), func(msg *tg.Message) bool {
+				return wasSent(elem.From(), msg.ID)
+			})
+			if len(grouped) == 0 {
+				f.recordAlbum(elem.From(), allGrouped)
+				return nil
+			}
+		}
+	}
+
+	var sentIDs []int
 	f.opts.Progress.OnAdd(elem)
 	defer func() {
 		f.sent[f.tuple(elem.From(), elem.Msg())] = struct{}{}
 
 		// grouped message also should be marked as sent
-		for _, m := range grouped {
+		for _, m := range allGrouped {
 			f.sent[f.tuple(elem.From(), m)] = struct{}{}
 		}
 		f.opts.Progress.OnDone(elem, rerr)
+
+		if rerr == nil && f.opts.OnSent != nil && !elem.AsDryRun() {
+			switch {
+			case len(allGrouped) == 0:
+				f.opts.OnSent(elem.From(), []int{elem.Msg().ID}, true)
+			case len(sentIDs) == len(grouped):
+				f.recordAlbum(elem.From(), allGrouped)
+			case len(sentIDs) > 0:
+				f.opts.OnSent(elem.From(), sentIDs, false)
+			}
+		}
 	}()
 
 	log := logctx.From(ctx).With(
@@ -324,6 +365,7 @@ func (f *Forwarder) forwardMessage(ctx context.Context, elem Elem, grouped ...*t
 					goto fallback
 				}
 
+				sentIDs = ids
 				return nil
 			}
 
@@ -337,6 +379,7 @@ func (f *Forwarder) forwardMessage(ctx context.Context, elem Elem, grouped ...*t
 	case ModeClone:
 		if len(grouped) > 0 {
 			media := make([]tg.InputSingleMedia, 0, len(grouped))
+			sentIDs = make([]int, 0, len(grouped))
 			for _, gm := range grouped {
 				m, err := convForwardedMedia(gm)
 				if err != nil {
@@ -353,6 +396,7 @@ func (f *Forwarder) forwardMessage(ctx context.Context, elem Elem, grouped ...*t
 				single.SetFlags()
 
 				media = append(media, single)
+				sentIDs = append(sentIDs, gm.ID)
 			}
 
 			if len(media) > 0 {
@@ -375,6 +419,10 @@ func (f *Forwarder) forwardMessage(ctx context.Context, elem Elem, grouped ...*t
 				return nil
 			}
 
+			if !elem.AsDryRun() && wasSent != nil && wasSent(elem.From(), elem.Msg().ID) {
+				return errors.New("can't convert remaining album media")
+			}
+			sentIDs = append(sentIDs, elem.Msg().ID)
 			return forwardTextOnly(elem.Msg())
 		}
 
@@ -413,9 +461,21 @@ func (f *Forwarder) forwardMessage(ctx context.Context, elem Elem, grouped ...*t
 
 func (f *Forwarder) tuple(peer peers.Peer, msg *tg.Message) tuple {
 	return tuple{
+		kind: peer.InputPeer().TypeID(),
 		from: peer.ID(),
 		msg:  msg.ID,
 	}
+}
+
+func (f *Forwarder) recordAlbum(from peers.Peer, messages []*tg.Message) {
+	if f.opts.OnSent == nil {
+		return
+	}
+	ids := make([]int, 0, len(messages))
+	for _, msg := range messages {
+		ids = append(ids, msg.ID)
+	}
+	f.opts.OnSent(from, ids, true)
 }
 
 type nopInvoker struct{}
