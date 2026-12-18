@@ -12,136 +12,78 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
-	"io"
 	"os"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/gotd/td/telegram/message/entity"
+	msghtml "github.com/gotd/td/telegram/message/html"
 	"github.com/gotd/td/tg"
 	"github.com/iyear/tdl/app/forward"
 	"github.com/iyear/tdl/core/forwarder"
-	"github.com/iyear/tdl/core/storage"
 )
 
-// memoryStorage 简单的内存 storage 实现
-type memoryStorage struct {
-	mu   sync.RWMutex
-	data map[string][]byte
+// forwardProgress 把 tdl forwarder 的结构化进度回调转成百分比回调。
+// 引用复用转发是瞬时完成的，百分比主要反映保护内容下载重传进度。
+type forwardProgress struct {
+	onProgress func(percent int, line string)
+	mu         sync.Mutex
+	last       int
 }
 
-var stdoutCaptureMu sync.Mutex
+func (fp *forwardProgress) report(percent int, line string) {
+	if fp.onProgress == nil {
+		return
+	}
+	fp.mu.Lock()
+	if percent < fp.last {
+		percent = fp.last
+	}
+	fp.last = percent
+	fp.mu.Unlock()
+	fp.onProgress(percent, line)
+}
 
-func newMemoryStorage() storage.Storage {
-	return &memoryStorage{
-		data: make(map[string][]byte),
+func (fp *forwardProgress) OnAdd(forwarder.Elem) { fp.report(0, "转发中") }
+
+func (fp *forwardProgress) OnClone(_ forwarder.Elem, state forwarder.ProgressState) {
+	if state.Total > 0 {
+		fp.report(int(state.Done*100/state.Total), "转发中")
 	}
 }
 
-func (m *memoryStorage) Get(ctx context.Context, key string) ([]byte, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	if val, ok := m.data[key]; ok {
-		return val, nil
-	}
-	return nil, storage.ErrNotFound
-}
-
-func (m *memoryStorage) Set(ctx context.Context, key string, value []byte) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	m.data[key] = value
-	return nil
-}
-
-func (m *memoryStorage) Delete(ctx context.Context, key string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	delete(m.data, key)
-	return nil
-}
-
-// cleanANSI 清理ANSI转义字符
-func cleanANSI(s string) string {
-	// 移除ANSI颜色代码和控制字符
-	ansiRegex := regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-	return ansiRegex.ReplaceAllString(s, "")
-}
-
-// progressWriter 捕获tdl输出并解析进度
-type progressWriter struct {
-	original       io.Writer
-	progressRegexp *regexp.Regexp
-	onProgress     func(percent int, line string)
-}
-
-func newProgressWriter(original io.Writer, onProgress func(percent int, line string)) *progressWriter {
-	// 匹配多种进度格式:
-	// ... 58.5% [...]
-	// 58.5%
-	// [58.5%]
-	return &progressWriter{
-		original:       original,
-		progressRegexp: regexp.MustCompile(`(\d+\.\d+)%`),
-		onProgress:     onProgress,
+func (fp *forwardProgress) OnDone(_ forwarder.Elem, err error) {
+	if err == nil {
+		fp.report(100, "转发完成")
 	}
 }
 
-func (pw *progressWriter) Write(p []byte) (n int, err error) {
-	// 写入原始输出
-	n, err = pw.original.Write(p)
+var hashtagRegexp = regexp.MustCompile(`#[^\s#]+`)
 
-	// 解析进度
-	if pw.onProgress != nil {
-		line := string(p)
-		matches := pw.progressRegexp.FindAllStringSubmatch(line, -1)
-		if len(matches) > 0 {
-			// 找到最后一个匹配的百分比
-			lastMatch := matches[len(matches)-1]
-			if len(lastMatch) > 1 {
-				if percent, parseErr := strconv.ParseFloat(lastMatch[1], 64); parseErr == nil {
-					// 清理ANSI转义字符和换行符
-					cleanLine := cleanANSI(line)
-					cleanLine = strings.TrimSpace(strings.ReplaceAll(cleanLine, "\n", " "))
-
-					// 只保留关键信息：去掉CPU/Memory/Goroutines部分
-					if idx := strings.Index(cleanLine, "("); idx > 0 {
-						cleanLine = cleanLine[idx:]
-					}
-
-					// 限制长度到150字符
-					if len(cleanLine) > 150 {
-						cleanLine = cleanLine[:150] + "..."
-					}
-
-					// 四舍五入进度值
-					roundedPercent := int(percent + 0.5)
-					pw.onProgress(roundedPercent, cleanLine)
-				}
-			}
+// buildCaptionHTML 构造克隆后的 caption（HTML）：原文 #标签 + 自定义标签（去重）+ 可选后缀（如来源链接）
+func buildCaptionHTML(msg *tg.Message, customTags []string, suffix string) string {
+	seen := make(map[string]struct{})
+	var tags []string
+	add := func(t string) {
+		if _, ok := seen[t]; ok {
+			return
 		}
+		seen[t] = struct{}{}
+		tags = append(tags, html.EscapeString(t))
 	}
-
-	return n, err
-}
-
-// buildCloneCaption 构造克隆后的文本：仅保留 #标签，可选附带后缀（如来源链接）
-// tdl 的 Edit 文本按 HTML 解析，标签需转义，后缀本身应为 HTML 片段
-func buildCloneCaption(msg *tg.Message, suffix string) string {
-	var parts []string
 	if msg != nil {
-		re := regexp.MustCompile(`#[^\s#]+`)
-		if tags := re.FindAllString(msg.Message, -1); len(tags) > 0 {
-			escaped := make([]string, len(tags))
-			for i, t := range tags {
-				escaped[i] = html.EscapeString(t)
-			}
-			parts = append(parts, strings.Join(escaped, " "))
+		for _, t := range hashtagRegexp.FindAllString(msg.Message, -1) {
+			add(t)
 		}
+	}
+	for _, t := range customTags {
+		add(t)
+	}
+
+	var parts []string
+	if len(tags) > 0 {
+		parts = append(parts, strings.Join(tags, " "))
 	}
 	if suffix != "" {
 		parts = append(parts, suffix)
@@ -149,11 +91,24 @@ func buildCloneCaption(msg *tg.Message, suffix string) string {
 	return strings.Join(parts, "\n")
 }
 
+// captionEditFunc 返回 tdl EditFunc：把消息文本替换为 buildCaptionHTML 的结果
+func captionEditFunc(customTags []string, suffix string) func(msg *tg.Message) (string, []tg.MessageEntityClass, error) {
+	return func(msg *tg.Message) (string, []tg.MessageEntityClass, error) {
+		captionHTML := buildCaptionHTML(msg, customTags, suffix)
+		if captionHTML == "" {
+			return "", nil, nil
+		}
+		var eb entity.Builder
+		if err := msghtml.HTML(strings.NewReader(captionHTML), &eb, msghtml.Options{}); err != nil {
+			return "", nil, err
+		}
+		text, entities := eb.Complete()
+		return text, entities, nil
+	}
+}
 
-// buildSourceEditExpr 构造 Bot t.me 链接克隆的 Edit 表达式：仅保留 #标签 + 换行 + 可点击的来源链接
-// 与无头克隆 buildCloneCaption 一致；无标签（纯媒体/相册非 caption 成员）时只留来源链接
-// 表达式内以「# 前加空格再切分」提取标签，与正则 #[^\s#]+ 等价（内嵌标签、#x#y 均可）
-func buildSourceEditExpr(link string) string {
+// sourceLinkHTML 构造可点击的「来源」链接 HTML（不显示 URL）
+func sourceLinkHTML(link string) string {
 	url := strings.TrimSpace(link)
 	switch {
 	case strings.HasPrefix(url, "@"):
@@ -161,18 +116,44 @@ func buildSourceEditExpr(link string) string {
 	case !strings.Contains(url, "://"):
 		url = "https://" + url
 	}
-	src := `<a href="` + html.EscapeString(url) + `">来源</a>`
-	tags := `join(filter(split(replace(replace(replace(replace(Message.Message, "\n", " "), "\r", " "), "\t", " "), "#", " #"), " "), {# startsWith "#" && len(#) > 1}), " ")`
-	escaped := `replace(replace(replace(tags, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")`
-	return `let tags = ` + tags + `; tags == "" ? ` + strconv.Quote(src) + ` : ` + escaped + ` + ` + strconv.Quote("\n"+src)
+	return `<a href="` + html.EscapeString(url) + `">来源</a>`
 }
 
-// botSourceEdit Bot 转发 t.me 链接时的 Edit 表达式；来源开关关闭或 direct 模式（带转发头）时返回空，不改原文
-func (p *MessageProcessor) botSourceEdit(link string) string {
-	if !p.sourceLinkEnabled() || p.config.Bot.ForwardMode == "direct" {
-		return ""
+// botEditFunc Bot 转发 t.me 链接时的 EditFunc：仅保留 #标签+自定义标签+来源。
+// direct 模式不改原文；来源开关关闭且无自定义标签时不改原文；
+// 来源开关关闭但有自定义标签时只留标签、不加来源。
+func (p *MessageProcessor) botEditFunc(link string, customTags []string) func(msg *tg.Message) (string, []tg.MessageEntityClass, error) {
+	if p.config.Bot.ForwardMode == "direct" {
+		return nil
 	}
-	return buildSourceEditExpr(link)
+	suffix := ""
+	if p.sourceLinkEnabled() {
+		suffix = sourceLinkHTML(link)
+	} else if len(customTags) == 0 {
+		return nil
+	}
+	return captionEditFunc(customTags, suffix)
+}
+
+// isVideoMessage 判断消息是否为视频（文档带 Video 属性或 video/* MIME）
+func isVideoMessage(msg *tg.Message) bool {
+	media, ok := msg.Media.(*tg.MessageMediaDocument)
+	if !ok {
+		return false
+	}
+	doc, ok := media.Document.(*tg.Document)
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(doc.MimeType, "video/") {
+		return true
+	}
+	for _, attr := range doc.Attributes {
+		if _, ok := attr.(*tg.DocumentAttributeVideo); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // forwardFromLink 使用 tdl 的 forward 功能转发消息
@@ -181,13 +162,12 @@ func (p *MessageProcessor) botSourceEdit(link string) string {
 // - https://t.me/c/1234567890/123
 // - @channel_username
 // target: 可选的转发目标 ID，为 nil 时使用配置文件中的默认目标
-// single: 是否单条模式，true 时逐条转发，false 时批量转发
-// edit: 可选 tdl Edit 表达式（结果按 HTML 解析），空字符串表示不改原文；
-// 无头克隆传 strconv.Quote(buildCloneCaption(...))，Bot t.me 链接传 botSourceEdit(...)
-func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, target *int64, onProgress func(int, string), single bool, edit string) error {
+// single: 是否单条模式，true 只转链接指向的一条，false 合集整组转发
+// editFunc: 可选文本编辑回调，nil 表示不改原文
+// mediaFilter: 可选媒体过滤，nil 表示不过滤
+func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, target *int64, onProgress func(int, string), single bool, editFunc func(msg *tg.Message) (string, []tg.MessageEntityClass, error), mediaFilter func(msg *tg.Message) bool) error {
 	fmt.Printf("✅ 开始转发 (link=%s)\n", link)
 
-	// 确定转发目标
 	var targetID int64
 	if target != nil {
 		targetID = *target
@@ -195,124 +175,28 @@ func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, tar
 		targetID = p.config.Bot.ForwardTarget
 	}
 
-	if onProgress == nil {
-		// 如果没有进度回调，直接执行
-		kvd := newMemoryStorage()
-		var mode forwarder.Mode
-		switch p.config.Bot.ForwardMode {
-		case "clone":
-			mode = forwarder.ModeClone
-		case "direct":
-			mode = forwarder.ModeDirect
-		default:
-			mode = forwarder.ModeClone
-		}
-
-		opts := forward.Options{
-			From:   []string{link},              // 转发源：频道链接
-			To:     fmt.Sprintf("%d", targetID), // 转发目标：目标频道或群组 ID
-			Mode:   mode,                        // 转发模式：clone(克隆) 或 direct(直接转发)
-			Silent: false,                       // 是否静默转发：true 时不通知接收者
-			DryRun: false,                       // 是否空运行：true 时仅模拟不实际执行
-			Single: single,                      // 是否单条模式：true 时逐条转发，false 时批量转发
-			Desc:   false,                       // 是否降序
-		}
-		if edit != "" {
-			opts.Edit = edit
-		}
-		client := p.ext.Client()
-		if err := forward.Run(ctx, client, kvd, opts); err != nil {
-			return fmt.Errorf("转发失败: %w", err)
-		}
-		fmt.Printf("✅ 转发成功 (link=%s)\n", link)
-		return nil
-	}
-
-	// tdl 通过标准输出报告进度；替换进程级 stdout/stderr 时必须串行化。
-	stdoutCaptureMu.Lock()
-	defer stdoutCaptureMu.Unlock()
-
-	// 保存原始 stdout 和 stderr
-	oldStdout := os.Stdout
-	oldStderr := os.Stderr
-	defer func() {
-		os.Stdout = oldStdout
-		os.Stderr = oldStderr
-	}()
-
-	// 创建管道捕获输出
-	rOut, wOut, err := os.Pipe()
-	if err != nil {
-		return fmt.Errorf("创建 stdout 管道失败: %w", err)
-	}
-	rErr, wErr, err := os.Pipe()
-	if err != nil {
-		rOut.Close()
-		wOut.Close()
-		return fmt.Errorf("创建 stderr 管道失败: %w", err)
-	}
-	os.Stdout = wOut
-	os.Stderr = wErr
-
-	// 启动goroutine读取输出并解析进度
-	done := make(chan bool, 2)
-
-	// 读取 stdout
-	go func() {
-		pw := newProgressWriter(oldStdout, onProgress)
-		io.Copy(pw, rOut)
-		done <- true
-	}()
-
-	// 读取 stderr
-	go func() {
-		pw := newProgressWriter(oldStderr, onProgress)
-		io.Copy(pw, rErr)
-		done <- true
-	}()
-
-	// 使用内存存储
-	kvd := newMemoryStorage()
-
-	// 转换 forward mode
 	var mode forwarder.Mode
-	switch p.config.Bot.ForwardMode {
-	case "clone":
-		mode = forwarder.ModeClone
-	case "direct":
+	if p.config.Bot.ForwardMode == "direct" {
 		mode = forwarder.ModeDirect
-	default:
+	} else {
 		mode = forwarder.ModeClone
 	}
 
-	// 准备 forward 选项
 	opts := forward.Options{
-		From:   []string{link},              // 转发源：频道链接
-		To:     fmt.Sprintf("%d", targetID), // 转发目标：目标频道或群组 ID
-		Mode:   mode,                        // 转发模式：clone(克隆) 或 direct(直接转发)
-		Silent: false,                       // 是否静默转发：true 时不通知接收者
-		DryRun: false,                       // 是否空运行：true 时仅模拟不实际执行
-		Single: single,                      // 是否单条模式：true 时逐条转发，false 时批量转发
-		Desc:   false,                       // 是否降序
+		From:        []string{link},
+		To:          fmt.Sprintf("%d", targetID),
+		Mode:        mode,
+		Single:      single,
+		EditFunc:    editFunc,
+		MediaFilter: mediaFilter,
 	}
-	if edit != "" {
-		opts.Edit = edit
+	if onProgress != nil {
+		opts.Progress = &forwardProgress{onProgress: onProgress}
 	}
 
-	// 调用 tdl 的 forward 功能
-	client := p.ext.Client()
-	err = forward.Run(ctx, client, kvd, opts)
-
-	// 关闭写入端，等待读取完成
-	wOut.Close()
-	wErr.Close()
-	<-done
-	<-done
-
-	if err != nil {
+	if err := forward.Run(ctx, p.ext.Client(), nil, opts); err != nil {
 		return fmt.Errorf("转发失败: %w", err)
 	}
-
 	fmt.Printf("✅ 转发成功 (link=%s, target=%d)\n", link, targetID)
 	return nil
 }

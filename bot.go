@@ -29,7 +29,9 @@ type ForwardTask struct {
 	Link          string
 	Type          string // telegram_forward 或 twitter_download
 	Caption       string // Twitter 上传时使用的标签 caption
-	Album         bool   // 是否合集转发（链接后带 -a 标记时为 true）
+	Album         bool     // 是否合集转发（链接后带 -a 标记时为 true）
+	VideoOnly     bool     // 是否仅转发合集中的视频（链接后带 -v 标记时为 true，自带合集语义）
+	Tags          []string // 自定义标签（与链接同行的 #标签）
 	UserID        int64
 	Status        string   // pending, running, completed, cancelled, failed
 	Progress      int      // 当前阶段 0-100 进度百分比
@@ -231,6 +233,7 @@ func (p *MessageProcessor) handleBotMessage(ctx context.Context, bot *tgbotapi.B
 				"🔗 支持格式:\n"+
 				"• https://t.me/channel/123\n"+
 				"• 合集转发: 链接后加 -a，如 https://t.me/channel/123 -a\n"+
+				"• 仅合集视频: 链接后加 -v；同行 #标签 为自定义标签\n"+
 				"• @channel_username\n"+
 				"• 📄 目标ID.json\n"+
 				"• 订阅链接 (http/https)\n"+
@@ -335,6 +338,8 @@ func (p *MessageProcessor) handleBotMessage(ctx context.Context, bot *tgbotapi.B
 			Type:      taskType,
 			Caption:   taskCaption,
 			Album:     lt.Album,
+			VideoOnly: lt.VideoOnly,
+			Tags:      lt.Tags,
 			UserID:    msg.From.ID,
 			Status:    "pending",
 			Cancelled: false,
@@ -373,7 +378,7 @@ func (p *MessageProcessor) handleBotMessage(ctx context.Context, bot *tgbotapi.B
 	taskManager.AddBatch(batch)
 
 	// 异步执行批量转发
-	go p.executeBatchTasks(batchCtx, bot, taskManager, batch)
+	go p.executeTasks(batchCtx, bot, taskManager, batch, nil, false)
 }
 
 // sendBotReply 发送回复消息
@@ -684,36 +689,61 @@ func uniqueBotLinks(links []string) []string {
 
 // botLinkTask Bot 消息中提取出的单个链接任务
 type botLinkTask struct {
-	Link  string
-	Album bool // 链接后带 -a 标记时为 true，表示合集转发
+	Link      string
+	Album     bool     // 链接同行带 -a 标记：合集全部转发
+	VideoOnly bool     // 链接同行带 -v 标记：仅转发合集中的视频（自带合集语义）
+	Tags      []string // 与链接同行的 #自定义标签
 }
 
-// extractTelegramLinkTasks 按行提取 Telegram 链接；链接后紧跟独立的 -a 标记时该链接按合集转发
-// 例：t.me/a/11 -a 转合集，同消息内其他未带 -a 的链接仍转单条，互不影响
+// extractTelegramLinkTasks 按行提取 Telegram 链接及同行参数：
+// -a 合集全部、-v 仅合集视频，只作用于紧邻的前一条链接；
+// #标签 为自定义标签，同行链接共享。逐条互不影响。
+// 例：t.me/a/11 -v #精选 / t.me/b/11 -a / t.me/c/11（单条）
 func extractTelegramLinkTasks(text string) []botLinkTask {
 	var tasks []botLinkTask
 	for _, line := range strings.Split(text, "\n") {
 		parts := strings.Fields(line)
-		for i, part := range parts {
-			isLink := strings.Contains(part, "t.me/") || (strings.HasPrefix(part, "@") && len(part) > 1)
-			if !isLink {
-				continue
+		var lineTasks []botLinkTask
+		var tags []string
+		for _, part := range parts {
+			switch {
+			case strings.Contains(part, "t.me/") || (strings.HasPrefix(part, "@") && len(part) > 1):
+				lineTasks = append(lineTasks, botLinkTask{Link: part})
+			case part == "-a" && len(lineTasks) > 0:
+				lineTasks[len(lineTasks)-1].Album = true
+			case part == "-v" && len(lineTasks) > 0:
+				lineTasks[len(lineTasks)-1].VideoOnly = true
+			case strings.HasPrefix(part, "#") && len(part) > 1 && len(lineTasks) > 0:
+				tags = append(tags, part)
 			}
-			album := i+1 < len(parts) && parts[i+1] == "-a"
-			tasks = append(tasks, botLinkTask{Link: part, Album: album})
 		}
+		for i := range lineTasks {
+			lineTasks[i].Tags = tags
+		}
+		tasks = append(tasks, lineTasks...)
 	}
 	return tasks
 }
 
-// uniqueBotLinkTasks 按链接去重（保持顺序）；同一链接带与不带 -a 各出现一次时合集胜出
+// uniqueBotLinkTasks 按链接去重（保持顺序）；同一链接多次出现时 -a/-v 取并集、自定义标签合并
 func uniqueBotLinkTasks(tasks []botLinkTask) []botLinkTask {
 	index := make(map[string]int, len(tasks))
 	result := make([]botLinkTask, 0, len(tasks))
 	for _, t := range tasks {
 		if i, exists := index[t.Link]; exists {
-			if t.Album {
-				result[i].Album = true
+			result[i].Album = result[i].Album || t.Album
+			result[i].VideoOnly = result[i].VideoOnly || t.VideoOnly
+			for _, tag := range t.Tags {
+				found := false
+				for _, exist := range result[i].Tags {
+					if exist == tag {
+						found = true
+						break
+					}
+				}
+				if !found {
+					result[i].Tags = append(result[i].Tags, tag)
+				}
 			}
 			continue
 		}
@@ -1006,7 +1036,9 @@ func (p *MessageProcessor) buildBatchStatusText(batchID int, tasks []*ForwardTas
 			taskType = "𝕏 Twitter"
 		case "telegram_forward":
 			taskType = "🔗 Telegram转发"
-			if task.Album {
+			if task.VideoOnly {
+				taskType += "（仅视频）"
+			} else if task.Album {
 				taskType += "（合集）"
 			}
 		default:
@@ -1140,467 +1172,6 @@ func taskRunningStatus(task *ForwardTask) string {
 	return fmt.Sprintf("%s中 %d%%", taskTypeLabel(task.Type), task.Progress)
 }
 
-// buildBatchStatusText 构建批次状态文本（原有函数）
-func (p *MessageProcessor) executeBatchTasksWithTarget(ctx context.Context, bot *tgbotapi.BotAPI, taskManager *TaskManager, batch *BatchTask, customTarget int64) {
-	defer taskManager.RemoveBatch(batch.UserID, batch.BatchID)
-
-	// 创建取消按钮
-	keyboard := tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🛑 终止所有任务", fmt.Sprintf("cancel_batch_%d_%d", batch.UserID, batch.BatchID)),
-		),
-	)
-
-	// 逐个执行任务
-	for i, task := range batch.Tasks {
-		// 检查是否已取消
-		task.CancelMutex.Lock()
-		if task.Cancelled {
-			task.CancelMutex.Unlock()
-			break
-		}
-		task.CancelMutex.Unlock()
-
-		// 更新任务状态为运行中
-		task.Status = "running"
-		task.Progress = 0
-		if task.Type == "twitter_download" {
-			task.Stage = "下载中"
-		}
-		statusText := p.buildBatchStatusText(batch.BatchID, batch.Tasks)
-		p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-
-		// 判断是否是文件任务（需要更长的更新间隔）
-		isFileTask := strings.HasSuffix(task.Link, ".json")
-		updateInterval := 1 * time.Second
-		if isFileTask {
-			// 文件任务使用更长的更新间隔，避免 Telegram API 限制
-			updateInterval = 30 * time.Second
-		}
-
-		// 进度更新回调
-		lastUpdate := time.Now()
-		lastPercent := -1
-		onProgress := func(percent int, line string) {
-			// fmt.Printf("[DEBUG] 进度回调 (percent=%d, line=%s)\n", percent, line)
-			task.Progress = percent
-			if task.Type == "twitter_download" && task.Stage != "上传中" {
-				if strings.Contains(line, "上传") {
-					task.Stage = "上传中"
-				} else {
-					task.Stage = "下载中"
-				}
-			}
-
-			// 只在进度变化时保存新行（避免重复）
-			if percent != lastPercent {
-				task.ProgressMutex.Lock()
-				task.ProgressLines = append(task.ProgressLines, fmt.Sprintf("%d%% - %s", percent, line))
-				if len(task.ProgressLines) > 5 {
-					task.ProgressLines = task.ProgressLines[len(task.ProgressLines)-5:]
-				}
-				task.ProgressMutex.Unlock()
-				lastPercent = percent
-			}
-
-			// 限制更新频率；关键阶段必须立即刷新，避免 tdl 上传期间长期显示 0%
-			keyStage := percent <= 10 || percent == 15 || percent >= 50
-			if keyStage || time.Since(lastUpdate) > updateInterval {
-				lastUpdate = time.Now()
-				// fmt.Printf("[DEBUG] 更新Bot消息 (taskID=%d, percent=%d)\n", task.ID, percent)
-				statusText := p.buildBatchStatusText(batch.BatchID, batch.Tasks)
-				p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-			}
-		}
-
-		// 执行转发（传入进度回调和自定义目标）
-		err := p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, !task.Album, p.botSourceEdit(task.Link))
-
-		// 检查context是否被取消
-		if ctx.Err() == context.Canceled {
-			task.Status = "cancelled"
-			task.Error = "用户终止"
-		} else if err != nil {
-			task.Status = "failed"
-			task.Error = err.Error()
-			fmt.Printf("❌ %s失败 (taskID=%d, link=%s): %v\n", taskTypeLabel(task.Type), task.ID, task.Link, err)
-		} else {
-			task.Status = "completed"
-			p.forwardCount++
-			fmt.Printf("✅ %s成功 (taskID=%d, link=%s)\n", taskTypeLabel(task.Type), task.ID, task.Link)
-		}
-
-		// 更新状态显示
-		statusText = p.buildBatchStatusText(batch.BatchID, batch.Tasks)
-
-		// 如果是最后一个任务或有任务失败/取消，移除按钮
-		if i == len(batch.Tasks)-1 || task.Status == "cancelled" {
-			p.updateBotMessage(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText)
-		} else {
-			p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-		}
-
-		// 如果任务被取消，停止执行剩余任务
-		if task.Status == "cancelled" {
-			// 标记剩余任务为已取消
-			for j := i + 1; j < len(batch.Tasks); j++ {
-				batch.Tasks[j].Status = "cancelled"
-				batch.Tasks[j].Error = "批次已终止"
-			}
-			break
-		}
-
-		// 任务间隔（避免频繁操作）
-		if i < len(batch.Tasks)-1 {
-			time.Sleep(1 * time.Second)
-		}
-	}
-
-	// 最终状态统计
-	var completed, failed, cancelled int
-	for _, task := range batch.Tasks {
-		switch task.Status {
-		case "completed":
-			completed++
-		case "failed":
-			failed++
-		case "cancelled":
-			cancelled++
-		}
-	}
-
-	finalText := fmt.Sprintf("📦 批次 #%d 已完成\n\n"+
-		"总计: %d个任务\n"+
-		"✅ 成功: %d\n"+
-		"⚠️ 失败: %d\n"+
-		"❌ 取消: %d\n\n"+
-		"耗时: %v",
-		batch.BatchID,
-		len(batch.Tasks),
-		completed,
-		failed,
-		cancelled,
-		time.Since(batch.StartTime).Round(time.Second),
-	)
-
-	p.updateBotMessage(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, finalText)
-}
-
-// executeGroupedBatchTasksWithTarget 执行分组批量转发任务（带自定义目标）
-// groupSize: 每组显示的任务数量
-func (p *MessageProcessor) executeGroupedBatchTasksWithTarget(ctx context.Context, bot *tgbotapi.BotAPI, taskManager *TaskManager, batch *BatchTask, customTarget int64, groupSize int) {
-	defer taskManager.RemoveBatch(batch.UserID, batch.BatchID)
-
-	// 创建取消按钮
-	keyboard := tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🛑 终止所有任务", fmt.Sprintf("cancel_batch_%d_%d", batch.UserID, batch.BatchID)),
-		),
-	)
-
-	totalTasks := len(batch.Tasks)
-	totalGroups := (totalTasks + groupSize - 1) / groupSize
-
-	// 逐组执行任务
-	for groupIndex := 0; groupIndex < totalGroups; groupIndex++ {
-		// 计算当前组的任务范围
-		startIdx := groupIndex * groupSize
-		endIdx := startIdx + groupSize
-		if endIdx > totalTasks {
-			endIdx = totalTasks
-		}
-
-		currentGroupTasks := batch.Tasks[startIdx:endIdx]
-
-		// 更新显示当前组
-		statusText := p.buildGroupedBatchStatusText(batch.BatchID, batch.Tasks, startIdx, endIdx)
-		p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-
-		// 执行当前组的任务
-		for _, task := range currentGroupTasks {
-			// 检查是否已取消
-			task.CancelMutex.Lock()
-			if task.Cancelled {
-				task.CancelMutex.Unlock()
-				// 标记所有剩余任务为已取消
-				for j := startIdx; j < totalTasks; j++ {
-					if batch.Tasks[j].Status == "pending" {
-						batch.Tasks[j].Status = "cancelled"
-						batch.Tasks[j].Error = "批次已终止"
-					}
-				}
-				goto done
-			}
-			task.CancelMutex.Unlock()
-
-			// 检查context是否被取消
-			select {
-			case <-ctx.Done():
-				task.Status = "cancelled"
-				task.Error = "批次已终止"
-				// 标记所有剩余任务为已取消
-				for j := startIdx; j < totalTasks; j++ {
-					if batch.Tasks[j].Status == "pending" {
-						batch.Tasks[j].Status = "cancelled"
-						batch.Tasks[j].Error = "批次已终止"
-					}
-				}
-				goto done
-			default:
-			}
-
-			// 设置任务状态为运行中
-			task.Status = "running"
-			task.Progress = 0
-
-			// 更新显示（任务开始）
-			statusText := p.buildGroupedBatchStatusText(batch.BatchID, batch.Tasks, startIdx, endIdx)
-			p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-
-			// 进度回调（单链接转发保持0%直到完成）
-			onProgress := func(percent int, line string) {
-				task.Progress = percent
-				if task.Type == "twitter_download" {
-					if strings.Contains(line, "上传") {
-						task.Stage = "上传中"
-					} else {
-						task.Stage = "下载中"
-					}
-				}
-			}
-
-			// 根据任务类型执行 Telegram 转发或 Twitter 下载上传。
-			var err error
-			if task.Type == "twitter_download" {
-				err = p.processTwitterLink(ctx, task.Link, task.Caption, onProgress)
-			} else {
-				err = p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, !task.Album, p.botSourceEdit(task.Link))
-			}
-
-			// 检查context是否被取消
-			if ctx.Err() == context.Canceled {
-				task.Status = "cancelled"
-				task.Error = "用户终止"
-			} else if err != nil {
-				task.Status = "failed"
-				task.Error = err.Error()
-				fmt.Printf("❌ %s失败 (taskID=%d, link=%s): %v\n", taskTypeLabel(task.Type), task.ID, task.Link, err)
-			} else {
-				task.Status = "completed"
-				task.Progress = 100
-				p.forwardCount++
-				fmt.Printf("✅ %s成功 (taskID=%d, link=%s)\n", taskTypeLabel(task.Type), task.ID, task.Link)
-			}
-
-			// 更新显示（任务完成）
-			statusText = p.buildGroupedBatchStatusText(batch.BatchID, batch.Tasks, startIdx, endIdx)
-			p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-
-			// 检查任务是否被取消
-			if task.Status == "cancelled" {
-				// 标记所有剩余任务为已取消
-				for j := startIdx; j < totalTasks; j++ {
-					if batch.Tasks[j].Status == "pending" {
-						batch.Tasks[j].Status = "cancelled"
-						batch.Tasks[j].Error = "批次已终止"
-					}
-				}
-				goto done
-			}
-
-			// 任务间隔（避免频繁操作）
-			time.Sleep(500 * time.Millisecond)
-		}
-
-		// 当前组完成，如果不是最后一组，稍作等待再进入下一组
-		if groupIndex < totalGroups-1 {
-			time.Sleep(1 * time.Second)
-		}
-	}
-
-done:
-	// 最终状态统计
-	var completed, failed, cancelled int
-	for _, task := range batch.Tasks {
-		switch task.Status {
-		case "completed":
-			completed++
-		case "failed":
-			failed++
-		case "cancelled":
-			cancelled++
-		}
-	}
-
-	finalText := fmt.Sprintf("📦 批次 #%d 已完成\n\n"+
-		"总计: %d个任务\n"+
-		"✅ 成功: %d\n"+
-		"⚠️ 失败: %d\n"+
-		"❌ 取消: %d\n\n"+
-		"耗时: %v",
-		batch.BatchID,
-		totalTasks,
-		completed,
-		failed,
-		cancelled,
-		time.Since(batch.StartTime).Round(time.Second),
-	)
-
-	p.updateBotMessage(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, finalText)
-}
-
-// executeBatchTasks 执行批量转发任务
-func (p *MessageProcessor) executeBatchTasks(ctx context.Context, bot *tgbotapi.BotAPI, taskManager *TaskManager, batch *BatchTask) {
-	defer taskManager.RemoveBatch(batch.UserID, batch.BatchID)
-
-	// 创建取消按钮
-	keyboard := tgbotapi.NewInlineKeyboardMarkup(
-		tgbotapi.NewInlineKeyboardRow(
-			tgbotapi.NewInlineKeyboardButtonData("🛑 终止所有任务", fmt.Sprintf("cancel_batch_%d_%d", batch.UserID, batch.BatchID)),
-		),
-	)
-
-	// 逐个执行任务
-	for i, task := range batch.Tasks {
-		// 检查是否已取消
-		task.CancelMutex.Lock()
-		if task.Cancelled {
-			task.CancelMutex.Unlock()
-			break
-		}
-		task.CancelMutex.Unlock()
-
-		// 更新任务状态为运行中
-		task.Status = "running"
-		task.Progress = 0
-		if task.Type == "twitter_download" {
-			task.Stage = "下载中"
-		}
-		statusText := p.buildBatchStatusText(batch.BatchID, batch.Tasks)
-		p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-
-		// 判断是否是文件任务（需要更长的更新间隔）
-		isFileTask := strings.HasSuffix(task.Link, ".json")
-		updateInterval := 1 * time.Second
-		if isFileTask {
-			// 文件任务使用更长的更新间隔，避免 Telegram API 限制
-			updateInterval = 30 * time.Second
-		}
-
-		// 进度更新回调
-		lastUpdate := time.Now()
-		lastPercent := -1
-		onProgress := func(percent int, line string) {
-			// fmt.Printf("[DEBUG] 进度回调 (percent=%d, line=%s)\n", percent, line)
-			task.Progress = percent
-			if task.Type == "twitter_download" && task.Stage != "上传中" {
-				if strings.Contains(line, "上传") {
-					task.Stage = "上传中"
-				} else {
-					task.Stage = "下载中"
-				}
-			}
-
-			// 只在进度变化时保存新行（避免重复）
-			if percent != lastPercent {
-				task.ProgressMutex.Lock()
-				task.ProgressLines = append(task.ProgressLines, fmt.Sprintf("%d%% - %s", percent, line))
-				if len(task.ProgressLines) > 5 {
-					task.ProgressLines = task.ProgressLines[len(task.ProgressLines)-5:]
-				}
-				task.ProgressMutex.Unlock()
-				lastPercent = percent
-			}
-
-			// 限制更新频率；关键阶段必须立即刷新，避免 tdl 上传期间长期显示 0%
-			keyStage := percent <= 10 || percent == 15 || percent >= 50
-			if keyStage || time.Since(lastUpdate) > updateInterval {
-				lastUpdate = time.Now()
-				// fmt.Printf("[DEBUG] 更新Bot消息 (taskID=%d, percent=%d)\n", task.ID, percent)
-				statusText := p.buildBatchStatusText(batch.BatchID, batch.Tasks)
-				p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-			}
-		}
-
-		// 根据任务类型执行 Telegram 转发或 Twitter 下载上传。
-		var err error
-		if task.Type == "twitter_download" {
-			err = p.processTwitterLink(ctx, task.Link, task.Caption, onProgress)
-		} else {
-			err = p.forwardFromLink(ctx, task.Link, nil, onProgress, !task.Album, p.botSourceEdit(task.Link))
-		}
-
-		// 检查context是否被取消
-		if ctx.Err() == context.Canceled {
-			task.Status = "cancelled"
-			task.Error = "用户终止"
-		} else if err != nil {
-			task.Status = "failed"
-			task.Error = err.Error()
-			fmt.Printf("❌ %s失败 (taskID=%d, link=%s): %v\n", taskTypeLabel(task.Type), task.ID, task.Link, err)
-		} else {
-			task.Status = "completed"
-			p.forwardCount++
-			fmt.Printf("✅ %s成功 (taskID=%d, link=%s)\n", taskTypeLabel(task.Type), task.ID, task.Link)
-		}
-
-		// 更新状态显示
-		statusText = p.buildBatchStatusText(batch.BatchID, batch.Tasks)
-
-		// 如果是最后一个任务或有任务失败/取消，移除按钮
-		if i == len(batch.Tasks)-1 || task.Status == "cancelled" {
-			p.updateBotMessage(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText)
-		} else {
-			p.updateBotMessageWithKeyboard(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, statusText, keyboard)
-		}
-
-		// 如果任务被取消，停止执行剩余任务
-		if task.Status == "cancelled" {
-			// 标记剩余任务为已取消
-			for j := i + 1; j < len(batch.Tasks); j++ {
-				batch.Tasks[j].Status = "cancelled"
-				batch.Tasks[j].Error = "批次已终止"
-			}
-			break
-		}
-
-		// 任务间隔（避免频繁操作）
-		if i < len(batch.Tasks)-1 {
-			time.Sleep(1 * time.Second)
-		}
-	}
-
-	// 最终状态统计
-	var completed, failed, cancelled int
-	for _, task := range batch.Tasks {
-		switch task.Status {
-		case "completed":
-			completed++
-		case "failed":
-			failed++
-		case "cancelled":
-			cancelled++
-		}
-	}
-
-	finalText := fmt.Sprintf("📦 批次 #%d 已完成\n\n"+
-		"总计: %d个任务\n"+
-		"✅ 成功: %d\n"+
-		"⚠️ 失败: %d\n"+
-		"❌ 取消: %d\n\n"+
-		"耗时: %v",
-		batch.BatchID,
-		len(batch.Tasks),
-		completed,
-		failed,
-		cancelled,
-		time.Since(batch.StartTime).Round(time.Second),
-	)
-
-	p.updateBotMessage(bot, batch.StatusMsg.Chat.ID, batch.StatusMsg.MessageID, finalText)
-}
-
-// handleCallbackQuery 处理回调查询（按钮点击）
 func (p *MessageProcessor) handleCallbackQuery(ctx context.Context, bot *tgbotapi.BotAPI, taskManager *TaskManager, query *tgbotapi.CallbackQuery) {
 	// 解析回调数据: cancel_batch_<userID>_<batchID>
 	parts := strings.Split(query.Data, "_")
@@ -1838,7 +1409,7 @@ func (p *MessageProcessor) handleDocumentMessage(ctx context.Context, bot *tgbot
 
 	// 异步执行分组批量转发
 	go func() {
-		p.executeGroupedBatchTasksWithTarget(batchCtx, bot, taskManager, batch, forwardTarget, 5)
+		p.executeTasks(batchCtx, bot, taskManager, batch, &forwardTarget, true)
 		// 任务完成后清理文件
 		time.Sleep(2 * time.Second) // 等待最后的状态更新
 

@@ -80,3 +80,9 @@ require (
 	gopkg.in/yaml.v2 v2.4.0 // indirect
 	rsc.io/qr v0.2.0 // indirect
 )
+
+replace github.com/iyear/tdl => ./third_party/tdl
+
+replace github.com/iyear/tdl/core => ./third_party/tdl-core
+
+replace github.com/iyear/tdl/extension => ./third_party/tdl-extension

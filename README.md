@@ -115,7 +115,9 @@ chmod +x install.sh
 - ✅ 可配置转发间隔（定时任务）
 - ✅ clone 模式：完整克隆消息格式
 - ✅ clone 模式下 Bot 转发 t.me 链接时文本仅保留 #标签并附带可点击的「来源」链接（`auto_reclone_source_link`，默认开启；关闭时保留完整原文）
-- ✅ Bot 转发 t.me 链接默认单条；链接后加 `-a` 标记（如 `https://t.me/channel/123 -a`）则整组 album 合集转发，同一消息内逐条生效、互不影响
+- ✅ Bot 转发 t.me 链接默认单条；链接后加 `-a` 整组 album 合集转发，加 `-v` 仅转发合集中的视频；同行 `#标签` 为自定义标签（追加到 caption）。标记逐条生效、互不影响，如 `https://t.me/channel/123 -v #精选`
+- ✅ Bot 批量任务有限并发执行（`bot.task_concurrency`，默认 3），进度为结构化回调实时上报
+- ✅ 内置魔改版 tdl（`third_party/`，基于 v0.20.0，AGPL-3.0）：进度回调、媒体过滤、EditFunc、显式参数
 - ✅ copy 模式：简单复制
 - ✅ 统一转发到指定目标聊天
 

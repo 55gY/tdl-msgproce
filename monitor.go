@@ -11,10 +11,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -788,7 +786,7 @@ func (p *MessageProcessor) recloneForwardedMessageGroup(ctx context.Context, msg
 	fmt.Printf("✅ 开始克隆转发消息集合 (原消息ID=%d, 频道ID=%d, 消息链接=%s, 消息数量=%d)\n", msg.ID, channelID, msgLink, len(messageIDs))
 
 	// 使用现有的 forwardFromLink 方法，Single 设为 false：让 tdl 自动检测消息集合并作为专辑转发
-	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, strconv.Quote(buildCloneCaption(msg, captionSuffix))); err != nil {
+	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, captionEditFunc(nil, captionSuffix), nil); err != nil {
 		return fmt.Errorf("克隆转发失败: %w", err)
 	}
 
@@ -829,7 +827,7 @@ func (p *MessageProcessor) recloneForwardedMessage(ctx context.Context, msg *tg.
 
 	// 使用现有的 forwardFromLink 方法，配置中的 forward_mode 已设为 clone
 	// Single 设为 false 以提高批量转发效率
-	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, strconv.Quote(buildCloneCaption(msg, captionSuffix))); err != nil {
+	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, captionEditFunc(nil, captionSuffix), nil); err != nil {
 		return fmt.Errorf("克隆转发失败: %w", err)
 	}
 
@@ -888,21 +886,10 @@ func buildSourceSuffix(fwd tg.MessageFwdHeader, entities tg.Entities) string {
 		}
 		return fmt.Sprintf(`<a href="%s">来源</a>`, url)
 	case *tg.PeerUser:
-		if u := entities.Users[from.UserID]; u != nil {
-			if u.Username != "" {
-				return fmt.Sprintf(`<a href="https://t.me/%s">来源</a>`, u.Username)
-			}
-			if name := strings.TrimSpace(u.FirstName + " " + u.LastName); name != "" {
-				return "来源：" + html.EscapeString(name)
-			}
-		}
-	case *tg.PeerChat:
-		if c := entities.Chats[from.ChatID]; c != nil && c.Title != "" {
-			return "来源：" + html.EscapeString(c.Title)
+		if u := entities.Users[from.UserID]; u != nil && u.Username != "" {
+			return fmt.Sprintf(`<a href="https://t.me/%s">来源</a>`, u.Username)
 		}
 	}
-	if fwd.FromName != "" {
-		return "来源：" + html.EscapeString(fwd.FromName)
-	}
+	// 拼不出链接（无 username 用户/群组/隐藏转发）：不显示来源
 	return ""
 }

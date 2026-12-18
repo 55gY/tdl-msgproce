@@ -46,22 +46,22 @@ func TestBuildSourceSuffix(t *testing.T) {
 			want: `<a href="https://t.me/someuser">来源</a>`,
 		},
 		{
-			name: "用户无username显示名字并转义",
+			name: "用户无username不显示来源",
 			fwd:  tg.MessageFwdHeader{FromID: &tg.PeerUser{UserID: 555}},
 			ent:  tg.Entities{Users: map[int64]*tg.User{555: {ID: 555, FirstName: "A<B", LastName: "C&D"}}},
-			want: "来源：A&lt;B C&amp;D",
+			want: "",
 		},
 		{
-			name: "群组显示群名",
+			name: "群组不显示来源",
 			fwd:  tg.MessageFwdHeader{FromID: &tg.PeerChat{ChatID: 666}},
 			ent:  tg.Entities{Chats: map[int64]*tg.Chat{666: {ID: 666, Title: "某群"}}},
-			want: "来源：某群",
+			want: "",
 		},
 		{
-			name: "隐藏来源只有名字",
+			name: "隐藏来源不显示",
 			fwd:  tg.MessageFwdHeader{FromName: "Hidden Name"},
 			ent:  tg.Entities{},
-			want: "来源：Hidden Name",
+			want: "",
 		},
 		{
 			name: "无来源信息",
@@ -77,25 +77,28 @@ func TestBuildSourceSuffix(t *testing.T) {
 	}
 }
 
-// TestBuildCloneCaption 克隆文本构造：#标签 + 可选后缀
-func TestBuildCloneCaption(t *testing.T) {
+// TestBuildCaptionHTML 克隆文本构造：#标签 + 自定义标签 + 可选后缀
+func TestBuildCaptionHTML(t *testing.T) {
 	suffix := `<a href="https://t.me/somechan/42">来源</a>`
 	cases := []struct {
 		name   string
 		msg    *tg.Message
+		custom []string
 		suffix string
 		want   string
 	}{
-		{"标签加来源", &tg.Message{Message: "正文 #jk #短发 其他"}, suffix, "#jk #短发\n" + suffix},
-		{"无标签只有来源", &tg.Message{Message: "没有标签的正文"}, suffix, suffix},
-		{"只有标签", &tg.Message{Message: "#a 正文"}, "", "#a"},
-		{"无标签无后缀", &tg.Message{Message: "正文"}, "", ""},
-		{"msg为空只有后缀", nil, suffix, suffix},
-		{"标签含特殊字符转义", &tg.Message{Message: "#a&b 正文"}, "", "#a&amp;b"},
+		{"标签加来源", &tg.Message{Message: "正文 #jk #短发 其他"}, nil, suffix, "#jk #短发\n" + suffix},
+		{"自定义标签追加", &tg.Message{Message: "正文 #jk"}, []string{"#自定义"}, suffix, "#jk #自定义\n" + suffix},
+		{"自定义标签与原文去重", &tg.Message{Message: "正文 #jk"}, []string{"#jk", "#新"}, "", "#jk #新"},
+		{"无标签只有来源", &tg.Message{Message: "没有标签的正文"}, nil, suffix, suffix},
+		{"只有标签", &tg.Message{Message: "#a 正文"}, nil, "", "#a"},
+		{"无标签无后缀", &tg.Message{Message: "正文"}, nil, "", ""},
+		{"msg为空只有后缀", nil, nil, suffix, suffix},
+		{"标签含特殊字符转义", &tg.Message{Message: "#a&b 正文"}, nil, "", "#a&amp;b"},
 	}
 	for _, c := range cases {
-		if got := buildCloneCaption(c.msg, c.suffix); got != c.want {
-			t.Errorf("%s: buildCloneCaption() = %q, want %q", c.name, got, c.want)
+		if got := buildCaptionHTML(c.msg, c.custom, c.suffix); got != c.want {
+			t.Errorf("%s: buildCaptionHTML() = %q, want %q", c.name, got, c.want)
 		}
 	}
 }

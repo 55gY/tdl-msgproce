@@ -86,16 +86,10 @@ download_tdl() {
     
     echo "检测到系统: $os/$arch"
     
-    # 获取最新版本
-    echo "获取最新版本信息..."
-    local latest_version=$(get_latest_release "iyear/tdl")
-    
-    if [ -z "$latest_version" ]; then
-        echo -e "${YELLOW}无法自动获取版本，使用默认版本...${NC}"
-        latest_version="v0.20.0"
-    fi
-    
-    echo "最新版本: $latest_version"
+    # 宿主 tdl 固定 v0.20.0：扩展内置魔改版 tdl v0.20.0，宿主只负责 session 与启动扩展，
+    # 固定版本避免上游改扩展协议导致不兼容
+    local latest_version="v0.20.0"
+    echo "宿主 tdl 版本: $latest_version（固定）"
     
     # 构建下载链接（修正大小写）
     local os_proper=""

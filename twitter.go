@@ -11,15 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gotd/td/telegram"
 	"github.com/iyear/tdl/app/up"
-	"github.com/iyear/tdl/pkg/consts"
-	"github.com/spf13/viper"
+	"github.com/iyear/tdl/core/uploader"
 )
 
 const maxTwitterMediaSize int64 = 2 * 1024 * 1024 * 1024
@@ -381,58 +379,44 @@ func downloadTwitterMedia(ctx context.Context, media TwitterMedia, expectedSize 
 	return path, nil
 }
 
-func twitterUploadLimit() int {
-	limit := viper.GetInt(consts.FlagLimit)
-	if limit <= 0 {
-		return 1
-	}
-	return limit
+// uploadProgress 把 tdl uploader 的结构化进度回调转成百分比回调（上传阶段映射到 15~95%）
+type uploadProgress struct {
+	onProgress func(percent int, line string)
+	index      int
+	total      int
+	mu         sync.Mutex
+	last       int
 }
 
-func runTwitterUpload(ctx context.Context, client *telegram.Client, opts up.Options, onProgress func(int, string)) error {
-	stdoutCaptureMu.Lock()
-	defer stdoutCaptureMu.Unlock()
-
-	oldStdout, oldStderr := os.Stdout, os.Stderr
-	rOut, wOut, err := os.Pipe()
-	if err != nil {
-		return fmt.Errorf("创建 Twitter 上传 stdout 管道失败: %w", err)
+func (up *uploadProgress) report(percent int) {
+	if up.onProgress == nil {
+		return
 	}
-	rErr, wErr, err := os.Pipe()
-	if err != nil {
-		_ = rOut.Close()
-		_ = wOut.Close()
-		return fmt.Errorf("创建 Twitter 上传 stderr 管道失败: %w", err)
+	up.mu.Lock()
+	if percent < up.last {
+		percent = up.last
 	}
-	os.Stdout, os.Stderr = wOut, wErr
-	defer func() {
-		os.Stdout, os.Stderr = oldStdout, oldStderr
-	}()
-
-	done := make(chan struct{}, 2)
-	go func() {
-		_, _ = io.Copy(newProgressWriter(oldStdout, onProgress), rOut)
-		closeQuietly(rOut)
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(newProgressWriter(oldStderr, onProgress), rErr)
-		closeQuietly(rErr)
-		done <- struct{}{}
-	}()
-
-	err = up.Run(ctx, client, newMemoryStorage(), opts)
-	closeQuietly(wOut)
-	closeQuietly(wErr)
-	<-done
-	<-done
-	return err
+	up.last = percent
+	up.mu.Unlock()
+	up.onProgress(percent, fmt.Sprintf("上传第 %d/%d 个媒体", up.index, up.total))
 }
 
-func closeQuietly(c io.Closer) {
-	if c != nil {
-		_ = c.Close()
+func (up *uploadProgress) OnAdd(uploader.Elem) { up.report(15) }
+
+func (up *uploadProgress) OnUpload(_ uploader.Elem, state uploader.ProgressState) {
+	if state.Total > 0 {
+		up.report(15 + int(state.Uploaded*80/state.Total))
 	}
+}
+
+func (up *uploadProgress) OnDone(_ uploader.Elem, err error) {
+	if err == nil {
+		up.report(95)
+	}
+}
+
+func runTwitterUpload(ctx context.Context, client *telegram.Client, opts up.Options) error {
+	return up.Run(ctx, client, nil, opts)
 }
 
 func (p *MessageProcessor) processTwitterLink(ctx context.Context, link, caption string, onProgress func(int, string)) error {
@@ -479,37 +463,15 @@ func (p *MessageProcessor) processTwitterLink(ctx context.Context, link, caption
 			uploadCtx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 			defer cancel()
 			fmt.Printf("📤 Twitter tdl 上传开始 (index=%d/%d, target=%d)\n", index+1, len(media), p.config.Bot.ForwardTarget)
-			limit := twitterUploadLimit()
-			if viper.GetInt(consts.FlagLimit) <= 0 {
-				// tdl 的 errgroup.SetLimit(0) 会阻止任何 goroutine 被加入，导致上传永久卡住。
-				fmt.Printf("⚠️ tdl 上传并发限制未配置，已使用安全默认值 1\n")
-			}
-			viper.Set(consts.FlagLimit, limit)
-			result := make(chan error, 1)
-			go func() {
-				result <- runTwitterUpload(uploadCtx, p.client, up.Options{To: fmt.Sprintf("%d", p.config.Bot.ForwardTarget), Paths: []string{path}, Caption: uploadCaption, Photo: photo}, onProgress)
-			}()
-			ticker := time.NewTicker(15 * time.Second)
-			defer ticker.Stop()
-			progress := 15
-			for {
-				select {
-				case err = <-result:
-					if err == nil {
-						fmt.Printf("✅ Twitter tdl 上传完成 (index=%d/%d)\n", index+1, len(media))
-					}
-					return
-				case <-ticker.C:
-					if progress < 90 {
-						progress += 5
-					}
-					if onProgress != nil {
-						onProgress(progress, fmt.Sprintf("tdl 上传进行中，第 %d/%d 个媒体", index+1, len(media)))
-					}
-				case <-ctx.Done():
-					err = ctx.Err()
-					return
-				}
+			err = runTwitterUpload(uploadCtx, p.client, up.Options{
+				To:          fmt.Sprintf("%d", p.config.Bot.ForwardTarget),
+				Paths:       []string{path},
+				CaptionHTML: uploadCaption,
+				Photo:       photo,
+				Progress:    &uploadProgress{onProgress: onProgress, index: index + 1, total: len(media)},
+			})
+			if err == nil {
+				fmt.Printf("✅ Twitter tdl 上传完成 (index=%d/%d)\n", index+1, len(media))
 			}
 		}()
 		if err != nil {
@@ -527,10 +489,8 @@ func extractHashtagCaption(text string) string {
 	return strings.Join(matches, " ")
 }
 
-// buildUploadCaption 构造 X 媒体上传的 caption 表达式。
-// tdl 上传的 Caption 是 expr 表达式、结果按 HTML 解析：
+// buildUploadCaption 构造 X 媒体上传的 caption HTML（经魔改后的 CaptionHTML 直传）：
 // 文本只保留 #标签，末尾附带可点击的「来源」链接指向原帖（不显示 URL）。
-// 必须 Quote 成字符串字面量，裸 #标签 过不了 expr 编译。
 func buildUploadCaption(hashtags, link string, withSource bool) string {
 	var parts []string
 	if hashtags != "" {
@@ -539,7 +499,7 @@ func buildUploadCaption(hashtags, link string, withSource bool) string {
 	if withSource && link != "" {
 		parts = append(parts, fmt.Sprintf(`<a href="%s">来源</a>`, html.EscapeString(link)))
 	}
-	return strconv.Quote(strings.Join(parts, "\n"))
+	return strings.Join(parts, "\n")
 }
 
 func taskTypeLabel(taskType string) string {

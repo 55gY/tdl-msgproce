@@ -28,6 +28,7 @@ type BotConfig struct {
 	AllowedUsers  []int64 `yaml:"allowed_users"`
 	ForwardTarget int64   `yaml:"forward_target"`
 	ForwardMode   string  `yaml:"forward_mode"` // clone 或 copy
+	TaskConcurrency int   `yaml:"task_concurrency"` // Bot 批量任务并发数（<=0 用默认 3，1 为串行）
 }
 
 // TwitterConfig X/Twitter 登录会话配置。
