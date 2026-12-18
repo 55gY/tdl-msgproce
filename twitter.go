@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -449,6 +451,8 @@ func (p *MessageProcessor) processTwitterLink(ctx context.Context, link, caption
 	if err != nil {
 		return err
 	}
+	// caption：#标签 + 可点击的「来源」链接（与克隆转发一致，同一开关控制）
+	uploadCaption := buildUploadCaption(caption, link, p.sourceLinkEnabled())
 	for index, item := range media {
 		if onProgress != nil {
 			onProgress(10+index*80/len(media), fmt.Sprintf("预检第 %d/%d 个媒体", index+1, len(media)))
@@ -483,7 +487,7 @@ func (p *MessageProcessor) processTwitterLink(ctx context.Context, link, caption
 			viper.Set(consts.FlagLimit, limit)
 			result := make(chan error, 1)
 			go func() {
-				result <- runTwitterUpload(uploadCtx, p.client, up.Options{To: fmt.Sprintf("%d", p.config.Bot.ForwardTarget), Paths: []string{path}, Caption: caption, Photo: photo}, onProgress)
+				result <- runTwitterUpload(uploadCtx, p.client, up.Options{To: fmt.Sprintf("%d", p.config.Bot.ForwardTarget), Paths: []string{path}, Caption: uploadCaption, Photo: photo}, onProgress)
 			}()
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
@@ -521,6 +525,21 @@ func (p *MessageProcessor) processTwitterLink(ctx context.Context, link, caption
 func extractHashtagCaption(text string) string {
 	matches := regexp.MustCompile(`#([^\s#]+)`).FindAllString(text, -1)
 	return strings.Join(matches, " ")
+}
+
+// buildUploadCaption 构造 X 媒体上传的 caption 表达式。
+// tdl 上传的 Caption 是 expr 表达式、结果按 HTML 解析：
+// 文本只保留 #标签，末尾附带可点击的「来源」链接指向原帖（不显示 URL）。
+// 必须 Quote 成字符串字面量，裸 #标签 过不了 expr 编译。
+func buildUploadCaption(hashtags, link string, withSource bool) string {
+	var parts []string
+	if hashtags != "" {
+		parts = append(parts, html.EscapeString(hashtags))
+	}
+	if withSource && link != "" {
+		parts = append(parts, fmt.Sprintf(`<a href="%s">来源</a>`, html.EscapeString(link)))
+	}
+	return strconv.Quote(strings.Join(parts, "\n"))
 }
 
 func taskTypeLabel(taskType string) string {

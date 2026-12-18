@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"regexp"
@@ -128,6 +129,26 @@ func (pw *progressWriter) Write(p []byte) (n int, err error) {
 	return n, err
 }
 
+// buildCloneCaption 构造克隆后的文本：仅保留 #标签，可选附带后缀（如来源链接）
+// tdl 的 Edit 文本按 HTML 解析，标签需转义，后缀本身应为 HTML 片段
+func buildCloneCaption(msg *tg.Message, suffix string) string {
+	var parts []string
+	if msg != nil {
+		re := regexp.MustCompile(`#[^\s#]+`)
+		if tags := re.FindAllString(msg.Message, -1); len(tags) > 0 {
+			escaped := make([]string, len(tags))
+			for i, t := range tags {
+				escaped[i] = html.EscapeString(t)
+			}
+			parts = append(parts, strings.Join(escaped, " "))
+		}
+	}
+	if suffix != "" {
+		parts = append(parts, suffix)
+	}
+	return strings.Join(parts, "\n")
+}
+
 // forwardFromLink 使用 tdl 的 forward 功能转发消息
 // 支持格式:
 // - https://t.me/channel/123
@@ -136,7 +157,8 @@ func (pw *progressWriter) Write(p []byte) (n int, err error) {
 // target: 可选的转发目标 ID，为 nil 时使用配置文件中的默认目标
 // single: 是否单条模式，true 时逐条转发，false 时批量转发
 // msg: 可选原始消息，传入时仅保留 #标签 文本
-func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, target *int64, onProgress func(int, string), single bool, msg *tg.Message) error {
+// captionSuffix: 可选文本后缀（如来源链接 HTML 片段），附在 #标签 之后
+func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, target *int64, onProgress func(int, string), single bool, msg *tg.Message, captionSuffix string) error {
 	fmt.Printf("✅ 开始转发 (link=%s)\n", link)
 
 	// 确定转发目标
@@ -169,10 +191,8 @@ func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, tar
 			Single: single,                      // 是否单条模式：true 时逐条转发，false 时批量转发
 			Desc:   false,                       // 是否降序
 		}
-		if msg != nil {
-			re := regexp.MustCompile(`#[^\s#]+`)
-			tags := re.FindAllString(msg.Message, -1)
-			opts.Edit = strconv.Quote(strings.Join(tags, " "))
+		if msg != nil || captionSuffix != "" {
+			opts.Edit = strconv.Quote(buildCloneCaption(msg, captionSuffix))
 		}
 		client := p.ext.Client()
 		if err := forward.Run(ctx, client, kvd, opts); err != nil {
@@ -249,10 +269,8 @@ func (p *MessageProcessor) forwardFromLink(ctx context.Context, link string, tar
 		Single: single,                      // 是否单条模式：true 时逐条转发，false 时批量转发
 		Desc:   false,                       // 是否降序
 	}
-	if msg != nil {
-		re := regexp.MustCompile(`#[^\s#]+`)
-		tags := re.FindAllString(msg.Message, -1)
-		opts.Edit = strconv.Quote(strings.Join(tags, " "))
+	if msg != nil || captionSuffix != "" {
+		opts.Edit = strconv.Quote(buildCloneCaption(msg, captionSuffix))
 	}
 
 	// 调用 tdl 的 forward 功能

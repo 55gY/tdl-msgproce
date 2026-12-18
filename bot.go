@@ -1189,7 +1189,7 @@ func (p *MessageProcessor) executeBatchTasksWithTarget(ctx context.Context, bot 
 		}
 
 		// 执行转发（传入进度回调和自定义目标）
-		err := p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, true, nil)
+		err := p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, true, nil, "")
 
 		// 检查context是否被取消
 		if ctx.Err() == context.Canceled {
@@ -1349,7 +1349,7 @@ func (p *MessageProcessor) executeGroupedBatchTasksWithTarget(ctx context.Contex
 			if task.Type == "twitter_download" {
 				err = p.processTwitterLink(ctx, task.Link, task.Caption, onProgress)
 			} else {
-				err = p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, true, nil)
+				err = p.forwardFromLink(ctx, task.Link, &customTarget, onProgress, true, nil, "")
 			}
 
 			// 检查context是否被取消
@@ -1502,7 +1502,7 @@ func (p *MessageProcessor) executeBatchTasks(ctx context.Context, bot *tgbotapi.
 		if task.Type == "twitter_download" {
 			err = p.processTwitterLink(ctx, task.Link, task.Caption, onProgress)
 		} else {
-			err = p.forwardFromLink(ctx, task.Link, nil, onProgress, true, nil)
+			err = p.forwardFromLink(ctx, task.Link, nil, onProgress, true, nil, "")
 		}
 
 		// 检查context是否被取消

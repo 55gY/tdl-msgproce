@@ -119,3 +119,25 @@ func TestTwitterUploadLimitDefaultsToOne(t *testing.T) {
 		t.Fatalf("expected configured upload limit 3, got %d", got)
 	}
 }
+
+func TestBuildUploadCaption(t *testing.T) {
+	link := "https://x.com/user/status/123"
+	cases := []struct {
+		name       string
+		hashtags   string
+		link       string
+		withSource bool
+		want       string
+	}{
+		{"标签加来源", "#jk #短发", link, true, `"#jk #短发\n<a href=\"https://x.com/user/status/123\">来源</a>"`},
+		{"无标签只有来源", "", link, true, `"<a href=\"https://x.com/user/status/123\">来源</a>"`},
+		{"关闭来源只有标签", "#jk", link, false, `"#jk"`},
+		{"都为空", "", link, false, `""`},
+		{"链接带参数转义", "", "https://x.com/user/status/123?s=20&t=abc", true, `"<a href=\"https://x.com/user/status/123?s=20&amp;t=abc\">来源</a>"`},
+	}
+	for _, c := range cases {
+		if got := buildUploadCaption(c.hashtags, c.link, c.withSource); got != c.want {
+			t.Errorf("%s: buildUploadCaption() = %q, want %q", c.name, got, c.want)
+		}
+	}
+}

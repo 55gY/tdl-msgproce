@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"strings"
@@ -72,7 +73,7 @@ func (p *MessageProcessor) handleMessage(ctx context.Context, msg *tg.Message, e
 	p.messageCount++
 
 	// 调用通用的消息处理逻辑
-	return p.processMessageContent(ctx, msg, peerID, false)
+	return p.processMessageContent(ctx, msg, peerID, false, entities)
 }
 
 // handleEditMessage 处理编辑的消息，返回 (有效订阅数, 有效节点数, error)
@@ -110,11 +111,11 @@ func (p *MessageProcessor) handleEditMessage(ctx context.Context, msg *tg.Messag
 	p.editedMsgCount++
 
 	// 调用通用的消息处理逻辑
-	return p.processMessageContent(ctx, msg, peerID, true)
+	return p.processMessageContent(ctx, msg, peerID, true, entities)
 }
 
 // processMessageContent 处理消息内容的通用逻辑（用于新消息和编辑消息）
-func (p *MessageProcessor) processMessageContent(ctx context.Context, msg *tg.Message, peerID int64, isEdited bool) (int, int, error) {
+func (p *MessageProcessor) processMessageContent(ctx context.Context, msg *tg.Message, peerID int64, isEdited bool, entities tg.Entities) (int, int, error) {
 	msgType := "新消息"
 	if isEdited {
 		msgType = "编辑消息"
@@ -127,6 +128,11 @@ func (p *MessageProcessor) processMessageContent(ctx context.Context, msg *tg.Me
 	if p.config.Monitor.Features.AutoRecloneForwards && peerID == p.config.Bot.ForwardTarget {
 		fwdInfo, hasFwdFrom := msg.GetFwdFrom()
 		if hasFwdFrom {
+			// 来源后缀（HTML 链接），附在克隆文本末尾保留出处
+			captionSuffix := ""
+			if p.sourceLinkEnabled() {
+				captionSuffix = buildSourceSuffix(fwdInfo, entities)
+			}
 			// 检查是否为消息集合（Media Group/Album）
 			groupedID, hasGroupedID := msg.GetGroupedID()
 
@@ -153,7 +159,7 @@ func (p *MessageProcessor) processMessageContent(ctx context.Context, msg *tg.Me
 				fmt.Printf("✅ 检测到转发消息集合 (message_id=%d, grouped_id=%d, channel_id=%d, 延迟2秒后处理)\n", msg.ID, groupedID, peerID)
 
 				// 延迟处理：等待消息集合的所有消息到达
-				go func(capturedGroupID int64, capturedChannelID int64, capturedMsg *tg.Message, capturedFwdInfo tg.MessageFwdHeader) {
+				go func(capturedGroupID int64, capturedChannelID int64, capturedMsg *tg.Message, capturedFwdInfo tg.MessageFwdHeader, capturedSuffix string) {
 					// 等待2秒，确保集合中的所有消息都已到达
 					time.Sleep(2 * time.Second)
 
@@ -165,10 +171,10 @@ func (p *MessageProcessor) processMessageContent(ctx context.Context, msg *tg.Me
 
 					fmt.Printf("开始处理消息集合 (first_message_id=%d, grouped_id=%d, total_messages=%d)\n", capturedMsg.ID, capturedGroupID, len(allMessageIDs))
 
-					if err := p.recloneForwardedMessageGroup(context.Background(), capturedMsg, capturedChannelID, capturedFwdInfo, allMessageIDs); err != nil {
+					if err := p.recloneForwardedMessageGroup(context.Background(), capturedMsg, capturedChannelID, capturedFwdInfo, allMessageIDs, capturedSuffix); err != nil {
 						fmt.Printf("❌ 自动克隆转发消息失败 (message_id=%d, grouped_id=%d, channel_id=%d): %v\n", capturedMsg.ID, capturedGroupID, capturedChannelID, err)
 					}
-				}(groupedID, peerID, msg, fwdInfo)
+				}(groupedID, peerID, msg, fwdInfo, captionSuffix)
 				// 跳过后续处理（不提取订阅链接等）
 				return 0, 0, nil
 			} else {
@@ -176,7 +182,7 @@ func (p *MessageProcessor) processMessageContent(ctx context.Context, msg *tg.Me
 				fmt.Printf("✅ 检测到转发消息，准备自动克隆 (message_id=%d, channel_id=%d)\n", msg.ID, peerID)
 
 				go func() {
-					if err := p.recloneForwardedMessage(context.Background(), msg, peerID, fwdInfo); err != nil {
+					if err := p.recloneForwardedMessage(context.Background(), msg, peerID, fwdInfo, captionSuffix); err != nil {
 						fmt.Printf("❌ 自动克隆转发消息失败 (message_id=%d, channel_id=%d): %v\n", msg.ID, peerID, err)
 					}
 				}()
@@ -684,7 +690,7 @@ func (p *MessageProcessor) fetchChannelHistory(ctx context.Context, channelID in
 		}
 
 		// 直接调用 processMessageContent 处理历史消息（不需要重复去重检查）
-		subsCount, nodeCount, _ := p.processMessageContent(ctx, msg, channelID, false)
+		subsCount, nodeCount, _ := p.processMessageContent(ctx, msg, channelID, false, tg.Entities{})
 		totalSubs += subsCount
 		totalNodes += nodeCount
 	}
@@ -774,14 +780,14 @@ func (p *MessageProcessor) getChannelAccessHash(ctx context.Context, channelID i
 }
 
 // recloneForwardedMessageGroup 克隆转发消息集合（去除转发头）并删除所有原始消息
-func (p *MessageProcessor) recloneForwardedMessageGroup(ctx context.Context, msg *tg.Message, channelID int64, fwdInfo tg.MessageFwdHeader, messageIDs []int) error {
+func (p *MessageProcessor) recloneForwardedMessageGroup(ctx context.Context, msg *tg.Message, channelID int64, fwdInfo tg.MessageFwdHeader, messageIDs []int, captionSuffix string) error {
 	// 构造消息链接（私有频道格式）
 	msgLink := fmt.Sprintf("https://t.me/c/%d/%d", channelID, msg.ID)
 
 	fmt.Printf("✅ 开始克隆转发消息集合 (原消息ID=%d, 频道ID=%d, 消息链接=%s, 消息数量=%d)\n", msg.ID, channelID, msgLink, len(messageIDs))
 
 	// 使用现有的 forwardFromLink 方法，Single 设为 false：让 tdl 自动检测消息集合并作为专辑转发
-	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, msg); err != nil {
+	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, msg, captionSuffix); err != nil {
 		return fmt.Errorf("克隆转发失败: %w", err)
 	}
 
@@ -814,7 +820,7 @@ func (p *MessageProcessor) recloneForwardedMessageGroup(ctx context.Context, msg
 	return nil
 }
 
-func (p *MessageProcessor) recloneForwardedMessage(ctx context.Context, msg *tg.Message, channelID int64, fwdInfo tg.MessageFwdHeader) error {
+func (p *MessageProcessor) recloneForwardedMessage(ctx context.Context, msg *tg.Message, channelID int64, fwdInfo tg.MessageFwdHeader, captionSuffix string) error {
 	// 构造消息链接（私有频道格式）
 	msgLink := fmt.Sprintf("https://t.me/c/%d/%d", channelID, msg.ID)
 
@@ -822,7 +828,7 @@ func (p *MessageProcessor) recloneForwardedMessage(ctx context.Context, msg *tg.
 
 	// 使用现有的 forwardFromLink 方法，配置中的 forward_mode 已设为 clone
 	// Single 设为 false 以提高批量转发效率
-	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, msg); err != nil {
+	if err := p.forwardFromLink(ctx, msgLink, &channelID, nil, false, msg, captionSuffix); err != nil {
 		return fmt.Errorf("克隆转发失败: %w", err)
 	}
 
@@ -855,4 +861,47 @@ func (p *MessageProcessor) recloneForwardedMessage(ctx context.Context, msg *tg.
 	}
 
 	return nil
+}
+
+// sourceLinkEnabled 是否附带来源链接：克隆转发与 X 下载上传共用（配置未写时默认开启）
+func (p *MessageProcessor) sourceLinkEnabled() bool {
+	v := p.config.Monitor.Features.AutoRecloneSourceLink
+	return v == nil || *v
+}
+
+// buildSourceSuffix 构造克隆文本的来源后缀。
+// tdl 的 Edit 文本按 HTML 解析，因此来源用 <a href> 链接，只显示「来源」二字；
+// 无链接可拼时退化为「来源：名字」纯文本；实在没有来源信息时返回空串。
+func buildSourceSuffix(fwd tg.MessageFwdHeader, entities tg.Entities) string {
+	switch from := fwd.FromID.(type) {
+	case *tg.PeerChannel:
+		var url string
+		if ch := entities.Channels[from.ChannelID]; ch != nil && ch.Username != "" {
+			url = "https://t.me/" + ch.Username
+		} else {
+			// 私有频道或 entities 里没有该频道：用内部链接兜底（仅成员可打开）
+			url = fmt.Sprintf("https://t.me/c/%d", from.ChannelID)
+		}
+		if fwd.ChannelPost > 0 {
+			url = fmt.Sprintf("%s/%d", url, fwd.ChannelPost)
+		}
+		return fmt.Sprintf(`<a href="%s">来源</a>`, url)
+	case *tg.PeerUser:
+		if u := entities.Users[from.UserID]; u != nil {
+			if u.Username != "" {
+				return fmt.Sprintf(`<a href="https://t.me/%s">来源</a>`, u.Username)
+			}
+			if name := strings.TrimSpace(u.FirstName + " " + u.LastName); name != "" {
+				return "来源：" + html.EscapeString(name)
+			}
+		}
+	case *tg.PeerChat:
+		if c := entities.Chats[from.ChatID]; c != nil && c.Title != "" {
+			return "来源：" + html.EscapeString(c.Title)
+		}
+	}
+	if fwd.FromName != "" {
+		return "来源：" + html.EscapeString(fwd.FromName)
+	}
+	return ""
 }
